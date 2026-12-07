@@ -84,6 +84,7 @@ public:
     void SetNpcAssets(int index, Model* model, ModelAnimation* animations, int animationCount);
     void HighlightBuilding(int index);
     std::vector<Rectangle> CollisionBounds() const;
+    std::vector<Rectangle> RoadExclusionBounds() const;
     const VillageNpc* NpcAtTile(int tileX, int tileZ) const;
     const VillageNpc* NpcAtRay(const World& world, Ray ray) const;
     bool NpcAtInteriorRay(Ray ray, int buildingIndex, VillageNpc& outNpc) const;

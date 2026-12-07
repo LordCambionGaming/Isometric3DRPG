@@ -17,6 +17,8 @@ struct TerrainTile {
     float roughness = 0.5f;
     bool hasVegetation = false;
     bool hasWater = false;
+    bool isRoad = false;
+    bool isBridge = false;
     float waterHeight = 2.0f;
     int waterFeature = 0;
     int tileWaterCount = 0;

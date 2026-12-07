@@ -630,6 +630,8 @@ void Game::AdvanceSessionLoading(float deltaTime) {
 
         if (m_sessionChunkIndex == m_sessionChunks.size() && m_village && m_world) {
 
+            m_world->SetRoadObstacles(m_village->RoadExclusionBounds());
+
             for (const Vector3& center : m_village->GetVillageCenters()) {
 
                 const float rr = 35.0f + (World::VillageHash(center.x, center.z) * 15.0f);
@@ -637,6 +639,8 @@ void Game::AdvanceSessionLoading(float deltaTime) {
                 m_world->ForceDryArea(center.x, center.z, rr);
 
             }
+
+            m_world->UpdateRoadNetwork(m_player ? m_player->GetPosition() : Vector3{ 0.0f, 0.0f, 0.0f });
 
         }
 
@@ -1231,6 +1235,8 @@ void Game::Update(float deltaTime) {
 
 if (added) {
 
+    m_world->SetRoadObstacles(m_village->RoadExclusionBounds());
+
     for (Vector3 c : m_village->GetVillageCenters()) {
 
         float r = 35.0f + (World::VillageHash(c.x, c.z) * 15.0f); // 35..50 random per villaggio
@@ -1240,6 +1246,8 @@ if (added) {
 
 
     }
+
+    m_world->UpdateRoadNetwork(villageUpdatePlayerPos);
 
     m_navigation.SetStructureBounds(m_village->CollisionBounds());
 

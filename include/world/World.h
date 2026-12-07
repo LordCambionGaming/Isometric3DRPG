@@ -4,6 +4,8 @@
 #include <vector>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
+#include <cstdint>
 #include "world/BiomeManager.h"
 #include <cmath>
 class Chunk;
@@ -64,6 +66,11 @@ public:
     float GetHeightAt(float worldX, float worldZ) const;
     int GetBiomeAt(float worldX, float worldZ) const;
     void GetTileSurface(int tileX, int tileZ, int& height, bool& water) const;
+    bool IsRoadTile(int worldX, int worldZ) const;
+    bool GetRoadHeight(int worldX, int worldZ, int& outHeight) const;
+    void SetRoadObstacles(const std::vector<Rectangle>& obstacles);
+    void UpdateRoadNetwork(Vector3 centerPosition);
+    const BiomeManager& GetBiomeManager() const { return m_biomeManager; }
 
     const WorldConfig& GetConfig() const { return m_config; }
 
@@ -99,11 +106,21 @@ private:
     bool ShouldLoadChunk(int chunkX, int chunkZ, Vector3 centerPos) const;
     bool ShouldUnloadChunk(int chunkX, int chunkZ, Vector3 centerPos) const;
     float GetChunkDistanceSquared(int chunkX, int chunkZ, Vector3 centerPos) const;
+    void BuildRoadEdge(int idxA, int idxB);
+    bool IsTileBlockedForRoad(int worldX, int worldZ) const;
+    static std::uint64_t RoadTileKey(int worldX, int worldZ) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(worldX)) << 32) |
+               static_cast<std::uint32_t>(worldZ);
+    }
 
     WorldConfig m_config;
     std::unique_ptr<TerrainGenerator> m_terrainGenerator;
     BiomeManager m_biomeManager;
     std::unordered_map<ChunkKey, std::unique_ptr<Chunk>, ChunkKeyHash> m_chunks;
+    std::unordered_map<std::uint64_t, int> m_roadHeights;
+    std::unordered_set<std::uint64_t> m_builtRoadEdges;
+    std::vector<Rectangle> m_roadObstacles;
+    std::vector<Vector2> m_villageCenters;
 
     std::vector<ChunkKey> pendingChunks;
     static constexpr int MAX_CHUNKS_PER_FRAME = 1;

@@ -369,6 +369,9 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
 
             Instance instance; instance.asset=data["asset"].get<std::string>();
 
+            // Natural elements (trees, bushes, rocks, pond, etc.) are temporarily omitted from villages so they don't block roads.
+            if (instance.asset.rfind("village/props/", 0) == 0) continue;
+
             if (data.contains("kind")&&data["kind"].is_string()){const std::string kind=data["kind"].get<std::string>(); const std::string baseHouseAsset="village/"+kind+".glb"; if((variantSeed&1u)!=0u) instance.asset=baseHouseAsset; if(std::find(m_modelAssets.begin(),m_modelAssets.end(),baseHouseAsset)==m_modelAssets.end()) m_modelAssets.push_back(baseHouseAsset);}
 
             instance.center=center; instance.position=rotatePosition({data["pos"][0].get<float>(),data["pos"][1].get<float>(),data["pos"][2].get<float>()}); instance.yawDegrees=data.value("yaw_deg",0.0f)+villageYawDegrees; instance.scale=data.value("scale",1.0f); instance.collisionRadius=data.value("collision_radius",0.0f);
@@ -599,6 +602,34 @@ std::vector<Rectangle> Village::CollisionBounds() const {
 
     return bounds;
 
+}
+
+std::vector<Rectangle> Village::RoadExclusionBounds() const {
+    std::vector<Rectangle> bounds = CollisionBounds();
+    bounds.reserve(bounds.size() + m_buildings.size() + m_instances.size());
+
+    // Add full building footprints (not just walls) so roads never run through interiors.
+    for (const Building& building : m_buildings) {
+        const float yaw = building.yawDegrees * DEG2RAD;
+        const float w = (building.halfWidth + 0.8f) * 2.0f;
+        const float d = (building.halfDepth + 0.8f) * 2.0f;
+        const float halfX = std::fabs(std::cos(yaw)) * w * 0.5f + std::fabs(std::sin(yaw)) * d * 0.5f;
+        const float halfZ = std::fabs(std::sin(yaw)) * w * 0.5f + std::fabs(std::cos(yaw)) * d * 0.5f;
+        const float worldX = building.center.x + building.position.x;
+        const float worldZ = building.center.z + building.position.z;
+        bounds.push_back({worldX - halfX, worldZ - halfZ, halfX * 2.0f, halfZ * 2.0f});
+    }
+
+    // Add all props with collision radius (e.g. ponds, wells, carts).
+    for (const Instance& instance : m_instances) {
+        if (instance.buildingIndex >= 0 || instance.collisionRadius <= 0.1f) continue;
+        const float radius = instance.collisionRadius * instance.scale + 0.5f;
+        const float worldX = instance.center.x + instance.position.x;
+        const float worldZ = instance.center.z + instance.position.z;
+        bounds.push_back({worldX - radius, worldZ - radius, radius * 2.0f, radius * 2.0f});
+    }
+
+    return bounds;
 }
 
 Vector3 Village::BuildingDoorPosition(int buildingIndex) const {if(buildingIndex<0||buildingIndex>=static_cast<int>(m_buildings.size())) return {}; return DoorPosition(m_buildings[static_cast<std::size_t>(buildingIndex)]);}

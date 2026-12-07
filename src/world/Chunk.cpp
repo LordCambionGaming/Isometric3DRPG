@@ -2,6 +2,7 @@
 #include "world/TerrainGenerator.h"
 #include "world/World.h"
 #include "world/WorldFeatureGenerator.h"
+#include "world/BiomeManager.h"
 #include <raylib.h>
 #include <raymath.h>
 #include <rlgl.h>
@@ -97,6 +98,13 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
     const int chunkOffsetX = m_x * m_size;
     const int chunkOffsetZ = m_z * m_size;
 
+    static const BiomeManager fallbackBiome = [] {
+        BiomeManager bm;
+        bm.Initialize();
+        return bm;
+    }();
+    const BiomeManager& biomeManager = world ? world->GetBiomeManager() : fallbackBiome;
+
     for (int z = 0; z < m_size; z++) {
         for (int x = 0; x < m_size; x++) {
             int index = z * m_size + x;
@@ -118,6 +126,10 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
                 tile.waterFeature = 0;
             }
 
+            int roadH = 0;
+            tile.isRoad = world ? world->GetRoadHeight(worldX, worldZ, roadH) : false;
+            tile.isBridge = false;
+
             // Override: dentro un villaggio, appiattisci e asciuga
             if (world) {
                 float flatH = 0.0f;
@@ -126,12 +138,19 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
                     tile.hasWater    = false;
                     tile.waterHeight = 0.0f;
                     tile.waterFeature = 0;
+                } else if (tile.isRoad) {
+                    tile.isBridge     = (level < TerrainGenerator::SEA_LEVEL);
+                    tile.height       = static_cast<float>(roadH);
+                    tile.hasWater     = false;
+                    tile.waterHeight  = 0.0f;
+                    tile.waterFeature = 0;
                 }
             }
 
             tile.temperature = terrainGenerator.GenerateTemperature(worldX, worldZ);
             tile.humidity    = terrainGenerator.GenerateHumidity(worldX, worldZ);
-            tile.biomeType   = 0;
+            const float biomeHeight = terrainGenerator.GenerateHeight(worldX, worldZ);
+            tile.biomeType   = static_cast<int>(biomeManager.GetBiome(biomeHeight, tile.temperature, tile.humidity));
             tile.hasVegetation = false;
         }
     }
@@ -146,11 +165,49 @@ void Chunk::CreateTerrainMesh() {
     verts.reserve(m_size*m_size*32); texs.reserve(m_size*m_size*32); norms.reserve(m_size*m_size*32); cols.reserve(m_size*m_size*32);
 
     const float s = m_tileSize;
-    const Color grassColor = { 34, 139,  34, 255};
-    const Color earthColor = {160, 120,  60, 255};
+    const Color earthColor = {140, 100,  50, 255};
     const Color sandColor  = {210, 180, 120, 255};
     const Color waterSide  = { 30, 100, 170, 255}; // blu opaco, per lati terra sotto il pelo
     const int maxDepth = TerrainGenerator::SEA_LEVEL - 1;
+
+    auto getTopColor = [&](const TerrainTile& t, int wx, int wz) -> Color {
+        unsigned int h = static_cast<unsigned int>(wx * 374761393U ^ wz * 668265263U);
+        h = h * 1664525U + 1013904223U;
+        const float nv = (static_cast<float>(h & 0xFFFFU) / 65535.0f) * 2.0f - 1.0f;
+        const int nd = static_cast<int>(nv * 10.0f);
+        const float heightShade = 0.85f + 0.15f * Clamp(t.height / 20.0f, 0.0f, 1.0f);
+
+        Color base;
+        if (t.isBridge) {
+            base = {135, 96, 58, 255}; // ponte in legno su acqua
+        } else if (t.isRoad) {
+            base = {160, 130, 90, 255}; // sentiero in terra battuta
+        } else {
+            switch (t.biomeType) {
+                case 1:  base = {210, 190, 140, 255}; break; // Beach
+                case 2:  base = { 78, 160,  60, 255}; break; // Plains
+                case 3:  base = { 34, 100,  34, 255}; break; // Forest
+                case 4:  base = {110, 130,  70, 255}; break; // Hills
+                case 5:
+                    base = (t.height >= 14.0f) ? Color{225, 232, 240, 255}
+                                               : Color{155, 150, 140, 255};
+                    break; // Mountains
+                case 6:  base = {210, 175, 100, 255}; break; // Desert
+                case 7:  base = { 55,  88,  45, 255}; break; // Swamp
+                default: base = { 78, 160,  60, 255}; break;
+            }
+        }
+
+        const auto clampCh = [](int v) -> unsigned char {
+            return static_cast<unsigned char>(std::max(0, std::min(255, v)));
+        };
+        return {
+            clampCh(static_cast<int>(base.r * heightShade) + nd),
+            clampCh(static_cast<int>(base.g * heightShade) + nd),
+            clampCh(static_cast<int>(base.b * heightShade)),
+            255
+        };
+    };
 
     for (int z = 0; z < m_size; ++z) {
         for (int x = 0; x < m_size; ++x) {
@@ -161,6 +218,8 @@ void Chunk::CreateTerrainMesh() {
 
             const float minX = x * s, maxX = (x + 1) * s;
             const float minZ = z * s, maxZ = (z + 1) * s;
+            const int worldX = m_x * m_size + x;
+            const int worldZ = m_z * m_size + z;
 
             if (hasWater) {
     const Color floorDeep = { 35, 70, 115, 255 };
@@ -173,11 +232,12 @@ void Chunk::CreateTerrainMesh() {
         {minX, yFloor, minZ}, {minX, yFloor, maxZ}, {maxX, yFloor, maxZ}, {maxX, yFloor, minZ},
         fc(x, z), fc(x, z + 1), fc(x + 1, z + 1), fc(x + 1, z), {0, 1, 0});
 } else {
-                // Top prato
+                // Top prato / bioma / sentiero
                 float yT = (float)level * s;
+                Color topColor = getTopColor(t, worldX, worldZ);
                 AddQuadTilted(verts, texs, norms, cols,
                     {minX, yT, minZ}, {minX, yT, maxZ}, {maxX, yT, maxZ}, {maxX, yT, minZ},
-                    grassColor, {0, 1, 0});
+                    topColor, {0, 1, 0});
 
                 // Base del lato: se vicino è acqua -> waterH (così il pelo copre);
                 // se vicino è terra -> altezza vicino; se fuori chunk -> level (nessun lato).
