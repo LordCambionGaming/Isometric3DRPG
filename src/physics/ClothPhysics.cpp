@@ -46,7 +46,8 @@ void ClothPhysics::UpdateCloth(Model* garment, float dt) {
 
 void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, float dt, Vector3 worldVel,
                                     float visualYaw, bool animUpdatedThisFrame,
-                                    Vector3 leftHandModel, Vector3 rightHandModel, bool hasHands) {
+                                    Vector3 leftHandModel, Vector3 rightHandModel, bool hasHands,
+                                    Vector3 leftForearmModel, Vector3 rightForearmModel, bool hasForearms) {
     if (!garment || garment->meshCount <= 0 || dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
 
@@ -129,6 +130,14 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
         Mesh& mesh = garment->meshes[m];
         if (!mesh.vertices || mesh.vertexCount <= 0) continue;
 
+        // Only simulate cloth on the skirt primitive (the mesh that reaches down below Y = 0.50).
+        // Bodice (Y >= 0.90) and sleeves/bracers (Y >= 0.81) are left 100% untouched.
+        float meshMinY = 1e30f;
+        for (int vi = 0; vi < mesh.vertexCount; ++vi) {
+            if (mesh.vertices[vi * 3 + 1] < meshMinY) meshMinY = mesh.vertices[vi * 3 + 1];
+        }
+        if (meshMinY >= 0.50f) continue;
+
         // Skinned models write posed vertices into animVertices; static models use vertices.
         float* targetVerts = mesh.animVertices ? mesh.animVertices : mesh.vertices;
         auto& prev = st.prevOffsets[static_cast<size_t>(m)];
@@ -150,8 +159,8 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
             }
 
             // Only simulate cloth on skirt vertices below the waist (restY < 0.96)
-            // and outside the boots/shorts (skirts have wider radius > 0.14 or restY > 0.14)
-            if (restY >= 0.96f || restY < 0.12f) {
+            // and exclude arm bracers/sleeves (|restX| > 0.22 above Y = 0.78) and boots (restY < 0.12).
+            if (restY >= 0.96f || restY < 0.12f || (restY > 0.78f && std::fabs(restX) > 0.22f)) {
                 prev[vi] = Vector3{ 0.0f, 0.0f, 0.0f };
                 continue;
             }
@@ -187,24 +196,39 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
                 curZ = targetVerts[vi * 3 + 2] + oz;
             }
 
-            // Hand collision: indent skirt fabric inward around the player's hands so hands NEVER clip inside!
+            // Hand & forearm capsule collision: gently indent skirt fabric inward around the player's arms
+            // without ever flipping vertices across the center axis or tearing the waistband.
             if (hasHands) {
-                const Vector3 hands[2] = { leftHandModel, rightHandModel };
-                constexpr float kHandRadius = 0.115f;
+                const Vector3 hands[2]    = { leftHandModel, rightHandModel };
+                const Vector3 forearms[2] = { leftForearmModel, rightForearmModel };
+                constexpr float kArmRadius = 0.085f;
+                const float waistRamp = std::clamp((0.95f - restY) / 0.12f, 0.0f, 1.0f);
                 for (int hi = 0; hi < 2; ++hi) {
-                    const float dxH = curX - hands[hi].x;
-                    const float dyH = curY - hands[hi].y;
-                    const float dzH = curZ - hands[hi].z;
+                    Vector3 closest = hands[hi];
+                    if (hasForearms) {
+                        const Vector3 seg = Vector3Subtract(hands[hi], forearms[hi]);
+                        const float segLenSq = seg.x * seg.x + seg.y * seg.y + seg.z * seg.z;
+                        if (segLenSq > 1e-6f) {
+                            const Vector3 toPt = { curX - forearms[hi].x, curY - forearms[hi].y, curZ - forearms[hi].z };
+                            const float proj = std::clamp((toPt.x * seg.x + toPt.y * seg.y + toPt.z * seg.z) / segLenSq, 0.0f, 1.0f);
+                            closest = Vector3Add(forearms[hi], Vector3Scale(seg, proj));
+                        }
+                    }
+                    const float dxH = curX - closest.x;
+                    const float dyH = curY - closest.y;
+                    const float dzH = curZ - closest.z;
                     const float distSq = dxH * dxH + dyH * dyH + dzH * dzH;
-                    if (distSq < kHandRadius * kHandRadius) {
+                    if (distSq < kArmRadius * kArmRadius) {
                         const float dist = std::sqrt(distSq);
-                        const float pen = (kHandRadius - dist);
                         const float rLen = std::sqrt(curX * curX + curZ * curZ);
-                        if (rLen > 1e-4f) {
-                            ox -= (curX / rLen) * pen * 1.15f;
-                            oz -= (curZ / rLen) * pen * 1.15f;
-                            curX = targetVerts[vi * 3 + 0] + ox;
-                            curZ = targetVerts[vi * 3 + 2] + oz;
+                        if (rLen > 0.06f) {
+                            const float pen = std::min((kArmRadius - dist) * waistRamp, rLen - 0.06f);
+                            if (pen > 0.0f) {
+                                ox -= (curX / rLen) * pen;
+                                oz -= (curZ / rLen) * pen;
+                                curX = targetVerts[vi * 3 + 0] + ox;
+                                curZ = targetVerts[vi * 3 + 2] + oz;
+                            }
                         }
                     }
                 }
@@ -214,7 +238,7 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
             // thighs, knees, or calves press against the fabric, stretching it like real cloth.
             if (!bodyLegVerts.empty()) {
                 constexpr float kLegInfluenceRadius = 0.13f;
-                constexpr float kClothClearance     = 0.042f;
+                const float kClothClearance = 0.014f + 0.028f * flex;
                 float bestPushX = 0.0f;
                 float bestPushZ = 0.0f;
                 float maxPush   = 0.0f;

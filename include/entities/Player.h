@@ -128,8 +128,8 @@ private:
     static constexpr float kAttack2HDurationSec = 1.1f;
     static constexpr float kBowDurationSec = 1.7f;
     // Metres the body travels during one full Walk cycle (two steps) at model scale 1.0.
-    // Un valore più alto rende l'animazione dei passi più calma/lenta rispetto alla velocità del personaggio.
-    static constexpr float kWalkCycleMeters = 2.10f;
+    // Un valore più alto rende l'animazione dei passi più calma/fluida rispetto alla velocità del personaggio.
+    static constexpr float kWalkCycleMeters = 3.30f;
     static constexpr float kWalkTurnSpeedDeg = 540.0f;   // yaw speed while walking
     static constexpr float kAttackTurnSpeedDeg = 900.0f; // yaw speed while turning to the attack target
 
@@ -146,6 +146,15 @@ private:
     std::vector<ArrowProjectile> m_arrowProjectiles;
     int m_appliedClip = -1;    // last pose uploaded to the shared model
     int m_appliedFrame = -1;
+    float m_appliedPhase = -1.0f;
+    bool m_appliedLoop = true;
+    // Smooth cross-fade state between animations (e.g. Walk <-> Idle)
+    int m_fadeFromClip = -1;
+    float m_fadeFromPhase = 0.0f;
+    bool m_fadeFromLoop = true;
+    float m_fadeTimer = 0.0f;
+    float m_fadeDuration = 0.0f;
+    float m_appliedFadeAlpha = 1.0f;
     float m_visualYaw = 0.0f;  // radians around +Y; 0 = the model's native facing (+Z). Visual only.
     float m_attackYaw = 0.0f;
 
@@ -154,11 +163,18 @@ private:
     int m_handBoneR = -1;                 // indices of "Hand.R" / "Hand.L" in the model's skeleton
     int m_handBoneL = -1;
     int m_chestBone = -1;
+    int m_forearmBoneR = -1;              // "RightForeArm" / "LeftForeArm" for arm-cloth collision
+    int m_forearmBoneL = -1;
+    int m_armBoneR = -1;                  // "RightArm" / "LeftArm" for symmetric walk swing
+    int m_armBoneL = -1;
 
     core::Character m_character; // gameplay data, see SetCharacter()
 
     void UpdateVisual(float dt, const Vector3& posBefore);
-    void ApplyClipPose(int clip, float phase);
+    bool ApplyClipPose(int clip, float phase, bool loop = true);
+    void SampleClipBone(int clipIdx, float phase, bool isLoop, int boneId,
+                        Vector3& outT, Quaternion& outR, Vector3& outS) const;
+    void SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vector3& outS) const;
     bool HasClip(int clip) const { return clip >= 0 && clip < kAnimClipCount && m_clipOk[static_cast<size_t>(clip)]; }
     int AttackClipFor(core::WeaponGrip grip) const;   // clip for the weapon grip, falling back to the unarmed Attack
     static float ClipDuration(int clip);

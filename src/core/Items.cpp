@@ -64,6 +64,9 @@ const std::vector<ItemDef>& AllItems() {
         ItemDef{ items::MedievalDress, "medieval_dress", "Medieval Dress", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/female/medieval_outfit_02/female_dress_body_detailed_rigged.glb", "", 1 },
         ItemDef{ items::MedievalShorts, "medieval_shorts", "Linen Shorts", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/female/medieval_outfit_02/female_shorts_under_skirt_detailed_rigged.glb", "", 1 },
         ItemDef{ items::MedievalBoots, "medieval_boots", "Leather Boots", ItemCategory::Armor, EquipSlot::Feet, {}, "models/equipment/female/medieval_outfit_02/female_leather_boots_detailed_rigged.glb", "", 1 },
+        ItemDef{ items::MedievalTunic, "medieval_tunic", "Medieval Tunic", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/male/medieval_outfit_01/male_tunic_body_rigged.glb", "", 1 },
+        ItemDef{ items::MedievalTrousers, "medieval_trousers", "Medieval Trousers", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/male/medieval_outfit_01/male_trousers_legs_rigged.glb", "", 1 },
+        ItemDef{ items::MaleLeatherBoots, "male_leather_boots", "Leather Boots", ItemCategory::Armor, EquipSlot::Feet, {}, "models/equipment/male/medieval_outfit_01/male_leather_boots_rigged.glb", "", 1 },
     };
     return table;
 }

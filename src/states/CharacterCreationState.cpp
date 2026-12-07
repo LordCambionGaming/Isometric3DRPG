@@ -7,6 +7,7 @@
 #include "core/Game.h"
 #include "entities/Player.h"
 #include "ui/GothicTheme.h"
+#include "../physics/ClothPhysics.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -187,6 +188,10 @@ void CharacterCreationState::UpdatePreviewVisuals() {
             m_previewEquipModels[0] = assets->LoadModel("models/equipment/female/medieval_outfit_02/female_dress_body_detailed_rigged.glb");
             m_previewEquipModels[1] = nullptr; // shorts hidden under full dress
             m_previewEquipModels[2] = assets->LoadModel("models/equipment/female/medieval_outfit_02/female_leather_boots_detailed_rigged.glb");
+        } else {
+            m_previewEquipModels[0] = assets->LoadModel("models/equipment/male/medieval_outfit_01/male_tunic_body_rigged.glb");
+            m_previewEquipModels[1] = assets->LoadModel("models/equipment/male/medieval_outfit_01/male_trousers_legs_rigged.glb");
+            m_previewEquipModels[2] = assets->LoadModel("models/equipment/male/medieval_outfit_01/male_leather_boots_rigged.glb");
         }
     }
 
@@ -276,6 +281,19 @@ void CharacterCreationState::Update(float dt) {
                 if (eq && IsModelAnimationValid(*eq, anim)) {
                     UpdateModelAnimation(*eq, anim, frame);
                 }
+            }
+
+            // Cloth physics on the dress (equipment slot 0) in preview
+            if (!m_previewEquipModels.empty() && m_previewEquipModels[0]) {
+                ClothPhysics::UpdateSkirtCloth(m_previewEquipModels[0], m_previewBodyModel, dt,
+                                               Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f, true,
+                                               Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false,
+                                               Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false);
+            }
+            // Hair cloth physics in preview
+            if (m_previewHairModel) {
+                ClothPhysics::UpdateHairCloth(m_previewHairModel, m_previewBodyModel, dt,
+                                              Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f, true);
             }
         }
     }
@@ -547,7 +565,9 @@ void CharacterCreationState::RenderPreview3D(const Rectangle& viewport) {
     const Vector3 drawPos = { 0.0f, 0.0f, 0.0f };
     DrawModelEx(*m_previewBodyModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
     if (m_previewHairModel) {
+        rlDisableBackfaceCulling();
         DrawModelEx(*m_previewHairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
+        rlEnableBackfaceCulling();
     }
     for (Model* eq : m_previewEquipModels) {
         if (eq) {

@@ -109,12 +109,21 @@ void Player::SetModel(Model* model) {
     m_handBoneR = -1;
     m_handBoneL = -1;
     m_chestBone = -1;
+    m_forearmBoneR = -1;
+    m_forearmBoneL = -1;
+    m_armBoneR = -1;
+    m_armBoneL = -1;
     // Animations must be (re)attached after the model.
     m_animsValid = false;
     m_animState = AnimState::Idle;
     m_animPhase = 0.0f;
     m_appliedClip = -1;
     m_appliedFrame = -1;
+    m_appliedPhase = -1.0f;
+    m_fadeFromClip = -1;
+    m_fadeDuration = 0.0f;
+    m_fadeTimer = 0.0f;
+    m_appliedFadeAlpha = 1.0f;
     if (!model || model->meshCount == 0) return;
 
     // Calcola la bounding box direttamente dai vertici raw della mesh principale.
@@ -167,6 +176,14 @@ void Player::SetModel(Model* model) {
         } else if (std::strcmp(model->bones[i].name, "Chest") == 0 ||
                    std::strcmp(model->bones[i].name, "mixamorig:Spine2") == 0) {
             m_chestBone = i;
+        } else if (std::strcmp(model->bones[i].name, "mixamorig:RightForeArm") == 0) {
+            m_forearmBoneR = i;
+        } else if (std::strcmp(model->bones[i].name, "mixamorig:LeftForeArm") == 0) {
+            m_forearmBoneL = i;
+        } else if (std::strcmp(model->bones[i].name, "mixamorig:RightArm") == 0) {
+            m_armBoneR = i;
+        } else if (std::strcmp(model->bones[i].name, "mixamorig:LeftArm") == 0) {
+            m_armBoneL = i;
         }
     }
     // Fallback a RightHand/LeftHand se le ossa delle dita/palmo non esistono
@@ -213,6 +230,11 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     m_animPhase = 0.0f;
     m_appliedClip = -1;
     m_appliedFrame = -1;
+    m_appliedPhase = -1.0f;
+    m_fadeFromClip = -1;
+    m_fadeDuration = 0.0f;
+    m_fadeTimer = 0.0f;
+    m_appliedFadeAlpha = 1.0f;
 
     if (!m_model || !anims || count <= 0) {
         TraceLog(LOG_WARNING, "[PLAYER ANIM] need a model and at least 1 clip, got %d: static pose", count);
@@ -319,28 +341,177 @@ void Player::PlayHurt() {
     m_animPhase = 0.0f;
 }
 
-void Player::ApplyClipPose(int clip, float phase) {
-    if (!m_animsValid || !m_model) return;
+void Player::SampleClipBone(int cIdx, float p, bool isLoop, int boneId,
+                            Vector3& outT, Quaternion& outR, Vector3& outS) const {
+    const ModelAnimation& a = m_anims[cIdx];
+    const float ef = p * static_cast<float>(a.frameCount);
+    int f0 = std::max(0, std::min(static_cast<int>(ef), a.frameCount - 1));
+    int f1 = (f0 + 1 < a.frameCount) ? (f0 + 1) : (isLoop ? 0 : f0);
+    const float t = ef - static_cast<float>(f0);
+
+    outT = Vector3Lerp(a.framePoses[f0][boneId].translation, a.framePoses[f1][boneId].translation, t);
+    outR = QuaternionSlerp(a.framePoses[f0][boneId].rotation, a.framePoses[f1][boneId].rotation, t);
+    outS = Vector3Lerp(a.framePoses[f0][boneId].scale, a.framePoses[f1][boneId].scale, t);
+
+    // Add a clean, pure forward/backward shoulder swing to RightArm during Walk
+    // (since the Walk clip leaves RightArm stiff), without twisting the elbow.
+    // Uses X-axis (pitch) in bone-local space for a natural pendulum-like swing.
+    if (cIdx == kAnimWalk && boneId == m_armBoneR) {
+        const float swingRad = 0.15f * std::sin(p * 2.0f * PI);
+        const Quaternion qSwing = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, swingRad);
+        outR = QuaternionNormalize(QuaternionMultiply(qSwing, outR));
+    }
+    // Slight forearm counter-bend to look natural during the right arm swing
+    if (cIdx == kAnimWalk && boneId == m_forearmBoneR && m_forearmBoneR >= 0) {
+        const float bendRad = 0.08f * std::sin(p * 2.0f * PI);
+        const Quaternion qBend = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, -bendRad);
+        outR = QuaternionNormalize(QuaternionMultiply(qBend, outR));
+    }
+}
+
+void Player::SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vector3& outS) const {
+    SampleClipBone(m_appliedClip, m_appliedPhase, m_appliedLoop, boneId, outT, outR, outS);
+    const bool hasFade = (m_fadeDuration > 0.0f && m_fadeTimer < m_fadeDuration &&
+                          m_fadeFromClip >= 0 && m_fadeFromClip < m_animCount &&
+                          m_clipOk[static_cast<size_t>(m_fadeFromClip)]);
+    if (hasFade) {
+        Vector3 fromT, fromS;
+        Quaternion fromR;
+        SampleClipBone(m_fadeFromClip, m_fadeFromPhase, m_fadeFromLoop, boneId, fromT, fromR, fromS);
+        outT = Vector3Lerp(fromT, outT, m_appliedFadeAlpha);
+        outR = QuaternionSlerp(fromR, outR, m_appliedFadeAlpha);
+        outS = Vector3Lerp(fromS, outS, m_appliedFadeAlpha);
+    }
+}
+
+bool Player::ApplyClipPose(int clip, float phase, bool loop) {
+    if (!m_animsValid || !m_model) return false;
     if (clip < 0 || clip >= m_animCount || !m_clipOk[static_cast<size_t>(clip)]) {
         // Fallback to Idle if current clip is not available
         if (m_clipOk[static_cast<size_t>(kAnimIdle)]) clip = kAnimIdle;
-        else return;
+        else return false;
     }
     const ModelAnimation& anim = m_anims[clip];
-    int frame = static_cast<int>(phase * static_cast<float>(anim.frameCount));
-    frame = std::max(0, std::min(frame, anim.frameCount - 1));
-    if (clip == m_appliedClip && frame == m_appliedFrame) return; // this pose is already on the model
-    UpdateModelAnimation(*m_model, anim, frame);
-    if (m_hairModel && m_hairModel->meshCount > 0 && IsModelAnimationValid(*m_hairModel, anim)) {
-        UpdateModelAnimation(*m_hairModel, anim, frame);
+    if (anim.frameCount <= 0) return false;
+
+    const bool hasFade = (m_fadeDuration > 0.0f && m_fadeTimer < m_fadeDuration &&
+                          m_fadeFromClip >= 0 && m_fadeFromClip < m_animCount &&
+                          m_clipOk[static_cast<size_t>(m_fadeFromClip)]);
+    const float rawFade = hasFade ? std::clamp(m_fadeTimer / m_fadeDuration, 0.0f, 1.0f) : 1.0f;
+    const float fadeAlpha = rawFade * rawFade * (3.0f - 2.0f * rawFade); // smoothstep
+
+    // Skip only if exact same clip, phase, and fade state were already applied
+    if (clip == m_appliedClip && std::fabs(phase - m_appliedPhase) < 1e-4f &&
+        std::fabs(fadeAlpha - m_appliedFadeAlpha) < 1e-4f) {
+        return false;
+    }
+
+    const float exactFrame = phase * static_cast<float>(anim.frameCount);
+    int frame0 = static_cast<int>(exactFrame);
+    frame0 = std::max(0, std::min(frame0, anim.frameCount - 1));
+
+    auto applyInterpolated = [&](Model& mdl) {
+        if (!IsModelAnimationValid(mdl, anim)) return;
+        for (int mi = 0; mi < mdl.meshCount; ++mi) {
+            if (!mdl.meshes[mi].boneMatrices) continue;
+            for (int boneId = 0; boneId < mdl.meshes[mi].boneCount; ++boneId) {
+                const Vector3 inTranslation = mdl.bindPose[boneId].translation;
+                const Quaternion inRotation = mdl.bindPose[boneId].rotation;
+                const Vector3 inScale = mdl.bindPose[boneId].scale;
+
+                Vector3 outTranslation, outScale;
+                Quaternion outRotation;
+                SampleClipBone(clip, phase, loop, boneId, outTranslation, outRotation, outScale);
+
+                if (hasFade) {
+                    Vector3 fromT, fromS;
+                    Quaternion fromR;
+                    SampleClipBone(m_fadeFromClip, m_fadeFromPhase, m_fadeFromLoop, boneId, fromT, fromR, fromS);
+                    outTranslation = Vector3Lerp(fromT, outTranslation, fadeAlpha);
+                    outRotation = QuaternionSlerp(fromR, outRotation, fadeAlpha);
+                    outScale = Vector3Lerp(fromS, outScale, fadeAlpha);
+                }
+
+                const Vector3 invTranslation = Vector3RotateByQuaternion(
+                    Vector3Negate(inTranslation), QuaternionInvert(inRotation));
+                const Quaternion invRotation = QuaternionInvert(inRotation);
+                const Vector3 invScale = { 1.0f / inScale.x, 1.0f / inScale.y, 1.0f / inScale.z };
+
+                const Vector3 boneTranslation = Vector3Add(
+                    Vector3RotateByQuaternion(
+                        Vector3Multiply(outScale, invTranslation), outRotation),
+                    outTranslation);
+                const Quaternion boneRotation = QuaternionMultiply(outRotation, invRotation);
+                const Vector3 boneScale = Vector3Multiply(outScale, invScale);
+
+                mdl.meshes[mi].boneMatrices[boneId] = MatrixMultiply(
+                    MatrixMultiply(
+                        QuaternionToMatrix(boneRotation),
+                        MatrixTranslate(boneTranslation.x, boneTranslation.y, boneTranslation.z)),
+                    MatrixScale(boneScale.x, boneScale.y, boneScale.z));
+            }
+        }
+        // Skin the mesh vertices from the interpolated bone matrices
+        for (int mi = 0; mi < mdl.meshCount; ++mi) {
+            Mesh& mesh = mdl.meshes[mi];
+            if (!mesh.animVertices || !mesh.vertices || !mesh.boneIds || !mesh.boneWeights) continue;
+            const int vValues = mesh.vertexCount * 3;
+            bool updated = false;
+            int boneCounter = 0;
+            for (int vc = 0; vc < vValues; vc += 3) {
+                mesh.animVertices[vc] = 0;
+                mesh.animVertices[vc + 1] = 0;
+                mesh.animVertices[vc + 2] = 0;
+                if (mesh.animNormals) {
+                    mesh.animNormals[vc] = 0;
+                    mesh.animNormals[vc + 1] = 0;
+                    mesh.animNormals[vc + 2] = 0;
+                }
+                for (int j = 0; j < 4; ++j, ++boneCounter) {
+                    const float bw = mesh.boneWeights[boneCounter];
+                    if (bw == 0.0f) continue;
+                    const int bid = mesh.boneIds[boneCounter];
+                    Vector3 v = { mesh.vertices[vc], mesh.vertices[vc + 1], mesh.vertices[vc + 2] };
+                    v = Vector3Transform(v, mesh.boneMatrices[bid]);
+                    mesh.animVertices[vc]     += v.x * bw;
+                    mesh.animVertices[vc + 1] += v.y * bw;
+                    mesh.animVertices[vc + 2] += v.z * bw;
+                    updated = true;
+                    if (mesh.normals && mesh.animNormals) {
+                        Vector3 n = { mesh.normals[vc], mesh.normals[vc + 1], mesh.normals[vc + 2] };
+                        n = Vector3Transform(n, mesh.boneMatrices[bid]);
+                        mesh.animNormals[vc]     += n.x * bw;
+                        mesh.animNormals[vc + 1] += n.y * bw;
+                        mesh.animNormals[vc + 2] += n.z * bw;
+                    }
+                }
+            }
+            if (updated && mesh.vboId && mesh.vboId[0] != 0) {
+                rlUpdateVertexBuffer(mesh.vboId[0], mesh.animVertices,
+                                     mesh.vertexCount * 3 * static_cast<int>(sizeof(float)), 0);
+                if (mesh.animNormals && mesh.vboId[2] != 0) {
+                    rlUpdateVertexBuffer(mesh.vboId[2], mesh.animNormals,
+                                         mesh.vertexCount * 3 * static_cast<int>(sizeof(float)), 0);
+                }
+            }
+        }
+    };
+
+    applyInterpolated(*m_model);
+    if (m_hairModel && m_hairModel->meshCount > 0) {
+        applyInterpolated(*m_hairModel);
     }
     for (Model* equipModel : m_equipmentModels) {
-        if (equipModel && equipModel->meshCount > 0 && IsModelAnimationValid(*equipModel, anim)) {
-            UpdateModelAnimation(*equipModel, anim, frame);
+        if (equipModel && equipModel->meshCount > 0) {
+            applyInterpolated(*equipModel);
         }
     }
     m_appliedClip = clip;
-    m_appliedFrame = frame;
+    m_appliedFrame = frame0;
+    m_appliedPhase = phase;
+    m_appliedLoop = loop;
+    m_appliedFadeAlpha = fadeAlpha;
+    return true;
 }
 
 void Player::RotateToward(float targetYaw, float maxStep) {
@@ -377,7 +548,24 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
 
     if (!m_animsValid) return; // no clips: static pose, but it still turns
 
-    // --- Animation state machine: Idle <-> Walk; Attack and Hurt play once, then fall back to Walk/Idle
+    // --- Animation state machine: Idle <-> Walk (with smooth cross-fade); Attack and Hurt play once, then fall back to Walk/Idle
+    auto startFade = [&](int fromClip, float fromPhase, bool fromLoop, float duration) {
+        if (fromClip >= 0 && fromClip < m_animCount && m_clipOk[static_cast<size_t>(fromClip)]) {
+            m_fadeFromClip = fromClip;
+            m_fadeFromPhase = fromPhase;
+            m_fadeFromLoop = fromLoop;
+            m_fadeTimer = 0.0f;
+            m_fadeDuration = duration;
+        }
+    };
+    if (m_fadeDuration > 0.0f) {
+        m_fadeTimer += dt;
+        if (m_fadeTimer >= m_fadeDuration) {
+            m_fadeDuration = 0.0f;
+            m_fadeFromClip = -1;
+        }
+    }
+
     bool bowRelease = false;
     if (m_animState == AnimState::Attack || m_animState == AnimState::Hurt) {
         const float previousPhase = m_animPhase;
@@ -389,6 +577,7 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
             m_bowReleaseFired = true;
         }
         if (m_animPhase >= 1.0f) {
+            startFade(m_playClip, 1.0f, false, 0.18f);
             m_animState = moving ? AnimState::Walk : AnimState::Idle;
             m_animPhase = 0.0f;
         }
@@ -396,6 +585,11 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
     if (m_animState != AnimState::Attack && m_animState != AnimState::Hurt) {
         const AnimState wanted = moving ? AnimState::Walk : AnimState::Idle;
         if (wanted != m_animState) {
+            if (m_animState == AnimState::Walk && wanted == AnimState::Idle) {
+                startFade(kAnimWalk, m_animPhase, true, 0.28f);
+            } else if (m_animState == AnimState::Idle && wanted == AnimState::Walk) {
+                startFade(kAnimIdle, m_animPhase, true, 0.16f);
+            }
             m_animState = wanted;
             m_animPhase = 0.0f;
         }
@@ -407,30 +601,38 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
         m_animPhase -= std::floor(m_animPhase); // loop
     }
 
-    const int prevClip = m_appliedClip;
-    const int prevFrame = m_appliedFrame;
+    bool animUpdated = false;
     switch (m_animState) {
         case AnimState::Attack:
-        case AnimState::Hurt:   ApplyClipPose(m_playClip, m_animPhase); break;
-        case AnimState::Walk:   ApplyClipPose(kAnimWalk, m_animPhase); break;
-        default:                ApplyClipPose(kAnimIdle, m_animPhase); break;
+        case AnimState::Hurt:   animUpdated = ApplyClipPose(m_playClip, m_animPhase, false); break;
+        case AnimState::Walk:   animUpdated = ApplyClipPose(kAnimWalk, m_animPhase, true); break;
+        default:                animUpdated = ApplyClipPose(kAnimIdle, m_animPhase, true); break;
     }
-    const bool animUpdated = (m_appliedClip != prevClip || m_appliedFrame != prevFrame);
     const Vector3 worldVel = (dt > 0.0001f)
         ? Vector3{ (m_position.x - posBefore.x) / dt, 0.0f, (m_position.z - posBefore.z) / dt }
         : Vector3{ 0.0f, 0.0f, 0.0f };
     Vector3 leftHandModel{ 0, 0, 0 }, rightHandModel{ 0, 0, 0 };
+    Vector3 leftForearmModel{ 0, 0, 0 }, rightForearmModel{ 0, 0, 0 };
     bool hasHands = false;
-    if (m_animsValid && m_anims && m_appliedClip >= 0 && m_appliedFrame >= 0 &&
-        m_handBoneL >= 0 && m_handBoneR >= 0) {
-        leftHandModel  = m_anims[m_appliedClip].framePoses[m_appliedFrame][m_handBoneL].translation;
-        rightHandModel = m_anims[m_appliedClip].framePoses[m_appliedFrame][m_handBoneR].translation;
-        hasHands = true;
+    bool hasForearms = false;
+    if (m_model && m_model->meshCount > 0 && m_model->meshes[0].boneMatrices && m_model->bindPose) {
+        const Matrix* bm = m_model->meshes[0].boneMatrices;
+        if (m_handBoneL >= 0 && m_handBoneR >= 0) {
+            leftHandModel  = Vector3Transform(m_model->bindPose[m_handBoneL].translation, bm[m_handBoneL]);
+            rightHandModel = Vector3Transform(m_model->bindPose[m_handBoneR].translation, bm[m_handBoneR]);
+            hasHands = true;
+        }
+        if (m_forearmBoneL >= 0 && m_forearmBoneR >= 0) {
+            leftForearmModel  = Vector3Transform(m_model->bindPose[m_forearmBoneL].translation, bm[m_forearmBoneL]);
+            rightForearmModel = Vector3Transform(m_model->bindPose[m_forearmBoneR].translation, bm[m_forearmBoneR]);
+            hasForearms = true;
+        }
     }
     // Only apply cloth physics to Body slot (index 0); never deform Legs (1) or Feet/Boots (2).
     if (!m_equipmentModels.empty() && m_equipmentModels[0]) {
         ClothPhysics::UpdateSkirtCloth(m_equipmentModels[0], m_model, dt, worldVel, m_visualYaw, animUpdated,
-                                       leftHandModel, rightHandModel, hasHands);
+                                       leftHandModel, rightHandModel, hasHands,
+                                       leftForearmModel, rightForearmModel, hasForearms);
     }
     if (m_hairModel) {
         ClothPhysics::UpdateHairCloth(m_hairModel, m_model, dt, worldVel, m_visualYaw, animUpdated);
@@ -455,9 +657,11 @@ bool Player::HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& 
     if (!m_model || bone < 0 || bone >= m_model->boneCount) return false;
 
     // Raylib exposes animation and bind-pose transforms in MODEL space after composing parent joints.
+    // Sample with sub-frame interpolation, cross-fade blending, and synthetic arm swing so held items
+    // and quiver match the rendered character pose without snapping or teleporting.
     Transform pose;
-    if (m_animsValid && m_anims && m_appliedClip >= 0 && m_appliedFrame >= 0) {
-        pose = m_anims[m_appliedClip].framePoses[m_appliedFrame][bone];
+    if (m_animsValid && m_anims && m_appliedClip >= 0 && m_appliedPhase >= 0.0f) {
+        SampleBlendedBone(bone, pose.translation, pose.rotation, pose.scale);
     } else if (m_model->bindPose) {
         pose = m_model->bindPose[bone];
     } else {
@@ -520,9 +724,11 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
     if (m_character.QuiverArrowCount() > 0) {
         Matrix chest;
         if (HandToWorld(m_chestBone, drawPos, scale, chest)) {
+            constexpr float kQuiverScale = 0.72f;
             const Matrix quiverLocal = MatrixMultiply(
-                MatrixRotateX(-90.0f * DEG2RAD),
-                MatrixTranslate(-0.04f, -0.38f, -0.16f));
+                MatrixMultiply(MatrixScale(kQuiverScale, kQuiverScale, kQuiverScale),
+                               MatrixRotateX(-90.0f * DEG2RAD)),
+                MatrixTranslate(-0.04f, -0.34f, -0.14f));
             quiverToWorld = MatrixMultiply(quiverLocal, chest);
             quiverVisible = true;
             m_itemVisuals->DrawInHand(core::items::Quiver, quiverToWorld);

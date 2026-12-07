@@ -89,6 +89,10 @@ Character CreateCharacter(CharacterClass cls, const AbilityScores& abilities, co
         c.equipment.body = items::MedievalDress;
         c.equipment.legs = items::MedievalShorts;
         c.equipment.feet = items::MedievalBoots;
+    } else {
+        c.equipment.body = items::MedievalTunic;
+        c.equipment.legs = items::MedievalTrousers;
+        c.equipment.feet = items::MaleLeatherBoots;
     }
     // equipment starts empty (all slots kNoItem by default)
     c.vitals.currentHP = c.MaxHP();

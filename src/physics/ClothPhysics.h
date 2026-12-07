@@ -15,10 +15,12 @@ public:
     static void AttachColliders(Model* model, const std::vector<GarmentCollider>& colliders);
     static bool TestCollision(const GarmentCollider& col, const BoundingBox& worldBox);
 
-    // Real-time spring-damper cloth simulation + elastic body/leg & hand collision.
+    // Real-time spring-damper cloth simulation + elastic body/leg & hand/arm collision.
     static void UpdateSkirtCloth(Model* garment, const Model* bodyModel, float dt, Vector3 worldVel,
                                  float visualYaw, bool animUpdatedThisFrame,
-                                 Vector3 leftHandModel, Vector3 rightHandModel, bool hasHands);
+                                 Vector3 leftHandModel, Vector3 rightHandModel, bool hasHands,
+                                 Vector3 leftForearmModel = {0,0,0}, Vector3 rightForearmModel = {0,0,0},
+                                 bool hasForearms = false);
 
     // Real-time spring-damper hair physics + body/neck/shoulder collision
     // so hanging hair (ponytail, braid, long, bob) sways with movement and never clips into the body.
