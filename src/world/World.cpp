@@ -448,6 +448,14 @@ void World::BuildRoadEdge(int idxA, int idxB) {
         1.4142f, 1.4142f, 1.4142f, 1.4142f
     };
 
+    // Gentle low-frequency contour bias so roads have graceful sweeping curves instead of ruler-straight lines.
+    const float seedPhase = static_cast<float>(m_config.seed & 0xFFFFu) * 0.017f;
+    auto gentleCurveCost = [&](int tx, int tz) -> float {
+        const float fx = static_cast<float>(tx) * 0.022f + seedPhase;
+        const float fz = static_cast<float>(tz) * 0.022f - seedPhase;
+        return (std::sin(fx) * std::cos(fz) + 1.0f) * 0.45f;
+    };
+
     bool foundPath = false;
     while (!open.empty()) {
         const Node cur = open.top();
@@ -482,8 +490,8 @@ void World::BuildRoadEdge(int idxA, int idxB) {
 
             // Reuse existing roads heavily so new roads branch cleanly at intersections.
             const bool onExistingRoad = IsRoadTile(nextTX, nextTZ);
-            float stepCost = dirLen[dIdx] * (onExistingRoad ? 0.25f : 1.0f);
-            if (prevD >= 0 && prevD != dIdx) stepCost += 0.45f; // prefer long smooth straights/curves
+            float stepCost = dirLen[dIdx] * (onExistingRoad ? 0.25f : (1.0f + gentleCurveCost(nextTX, nextTZ)));
+            if (prevD >= 0 && prevD != dIdx) stepCost += 0.25f;
             if (dh == 1) stepCost += 1.2f;
             else if (dh >= 2) stepCost += 10.0f * static_cast<float>(dh);
             if (nextWater && !onExistingRoad) stepCost += 7.0f;
@@ -550,9 +558,56 @@ void World::BuildRoadEdge(int idxA, int idxB) {
         return false;
     };
 
-    // Sample the smooth spline densely and stamp a circular 2.5-3 tile wide brush.
+    // Collect dense samples along the smooth spline, then flatten out small bumps/dips.
+    std::vector<Vector2> samples;
+    for (std::size_t i = 1; i < smoothPts.size(); ++i) {
+        const Vector2& a = smoothPts[i - 1];
+        const Vector2& b = smoothPts[i];
+        const float segDx = b.x - a.x;
+        const float segDz = b.y - a.y;
+        const float segLen = std::sqrt(segDx * segDx + segDz * segDz);
+        const int steps = std::max(1, static_cast<int>(std::ceil(segLen / 0.45f)));
+        for (int s = (i == 1 ? 0 : 1); s <= steps; ++s) {
+            const float t = static_cast<float>(s) / static_cast<float>(steps);
+            samples.push_back({a.x + segDx * t, a.y + segDz * t});
+        }
+    }
+
+    std::vector<int> sampleHeights(samples.size(), TerrainGenerator::SEA_LEVEL);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const int tx = static_cast<int>(std::floor(samples[i].x));
+        const int tz = static_cast<int>(std::floor(samples[i].y));
+        bool dummyWater = false;
+        sampleHeights[i] = sampleRawHeight(tx, tz, dummyWater);
+    }
+
+    // Moving-average smoothing along the road (~6-tile radius) flattens small bumps and dips.
+    std::vector<int> flattenedHeights = sampleHeights;
+    constexpr int SMOOTH_WIN = 14;
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const int tx = static_cast<int>(std::floor(samples[i].x));
+        const int tz = static_cast<int>(std::floor(samples[i].y));
+        float flatH = 0.0f;
+        if (GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH)) {
+            flattenedHeights[i] = static_cast<int>(flatH);
+            continue;
+        }
+        int sum = 0;
+        int count = 0;
+        const int lo = std::max(0, static_cast<int>(i) - SMOOTH_WIN);
+        const int hi = std::min(static_cast<int>(samples.size()) - 1, static_cast<int>(i) + SMOOTH_WIN);
+        for (int k = lo; k <= hi; ++k) {
+            sum += sampleHeights[k];
+            ++count;
+        }
+        flattenedHeights[i] = std::max(
+            TerrainGenerator::SEA_LEVEL,
+            static_cast<int>(std::round(static_cast<float>(sum) / static_cast<float>(count))));
+    }
+
+    // Stamp a circular 2.5-3 tile wide brush with the flattened elevation profile.
     std::queue<std::pair<int, int>> relaxQueue;
-    auto stampRoadDisk = [&](float wx, float wz) {
+    auto stampRoadDisk = [&](float wx, float wz, int targetH) {
         const int cx = static_cast<int>(std::floor(wx));
         const int cz = static_cast<int>(std::floor(wz));
         for (int rz = -1; rz <= 1; ++rz) {
@@ -563,25 +618,18 @@ void World::BuildRoadEdge(int idxA, int idxB) {
                 const float dz = (tz + 0.5f) - wz;
                 if (dx * dx + dz * dz > 1.85f) continue; // rounded edges instead of blocky squares
                 if (isTileLocallyBlocked(tx, tz)) continue;
-                bool dummyWater = false;
-                const int h = sampleRawHeight(tx, tz, dummyWater);
+                float flatH = 0.0f;
+                const int h = GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH)
+                    ? static_cast<int>(flatH)
+                    : targetH;
                 m_roadHeights[RoadTileKey(tx, tz)] = h;
                 relaxQueue.emplace(tx, tz);
             }
         }
     };
 
-    for (std::size_t i = 1; i < smoothPts.size(); ++i) {
-        const Vector2& a = smoothPts[i - 1];
-        const Vector2& b = smoothPts[i];
-        const float segDx = b.x - a.x;
-        const float segDz = b.y - a.y;
-        const float segLen = std::sqrt(segDx * segDx + segDz * segDz);
-        const int steps = std::max(1, static_cast<int>(std::ceil(segLen / 0.45f)));
-        for (int s = 0; s <= steps; ++s) {
-            const float t = static_cast<float>(s) / static_cast<float>(steps);
-            stampRoadDisk(a.x + segDx * t, a.y + segDz * t);
-        }
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        stampRoadDisk(samples[i].x, samples[i].y, flattenedHeights[i]);
     }
 
     // Local 8-neighbor slope relaxation seeded from the newly added road tiles.
