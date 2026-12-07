@@ -50,7 +50,7 @@ private:
     Vector2 m_lastMousePosition;
 
     // Configuration
-    static constexpr float MIN_ZOOM = 0.5f;
+    static constexpr float MIN_ZOOM =1.0f;
     static constexpr float MAX_ZOOM = 3.0f;
     static constexpr float ZOOM_SPEED = 0.1f;
     static constexpr float ROTATION_SPEED = 2.0f;
