@@ -183,20 +183,9 @@ bool NavigationSystem::CanTraverse(
 
     const float delta = toHeight - fromHeight;
 
-    // ASCENT:
-    // The maximum step height limits climbing only.
-    if (delta > 0.0f) {
-        return delta <= m_maxStepHeight;
-    }
-
-    // DESCENT:
-    // Descending is always allowed.
-    if (delta < 0.0f) {
-        return true;
-    }
-
-    // SAME LEVEL.
-    return true;
+    // Both ascent and descent are limited by m_maxStepHeight so entities cannot
+    // walk straight off cliffs or drop multiple blocks in a single step.
+    return std::fabs(delta) <= m_maxStepHeight;
 }
 
 float NavigationSystem::CalculateMovementCost(
