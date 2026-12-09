@@ -594,9 +594,14 @@ std::vector<Rectangle> Village::CollisionBounds() const {
 
     const auto addLocalObstacle=[&](const Building& building,float localX,float localZ,float width,float depth){const Vector2 offset=RotateLocal(localX,localZ,building.yawDegrees); const float yaw=building.yawDegrees*DEG2RAD; const float halfX=std::fabs(std::cos(yaw))*width*0.5f+std::fabs(std::sin(yaw))*depth*0.5f; const float halfZ=std::fabs(std::sin(yaw))*width*0.5f+std::fabs(std::cos(yaw))*depth*0.5f; const float worldX=building.center.x+building.position.x+offset.x; const float worldZ=building.center.z+building.position.z+offset.y; bounds.push_back({worldX-halfX,worldZ-halfZ,halfX*2.0f,halfZ*2.0f});};
 
-    constexpr float wall=0.30f; constexpr float doorWidth=1.20f;
+    constexpr float wall=0.30f;
 
-    for(const Building& building:m_buildings){addLocalObstacle(building,-building.halfWidth+wall*0.5f,0.0f,wall,building.halfDepth*2.0f); addLocalObstacle(building,building.halfWidth-wall*0.5f,0.0f,wall,building.halfDepth*2.0f); addLocalObstacle(building,0.0f,-building.halfDepth+wall*0.5f,building.halfWidth*2.0f,wall); const float frontSegment=std::max(0.0f,building.halfWidth-doorWidth*0.5f); if(frontSegment>0.0f){const float segmentWidth=frontSegment; const float segmentOffset=doorWidth*0.5f+segmentWidth*0.5f; addLocalObstacle(building,-segmentOffset,building.halfDepth-wall*0.5f,segmentWidth,wall); addLocalObstacle(building,segmentOffset,building.halfDepth-wall*0.5f,segmentWidth,wall);}}
+    for(const Building& building:m_buildings){
+        addLocalObstacle(building,-building.halfWidth+wall*0.5f,0.0f,wall,building.halfDepth*2.0f);
+        addLocalObstacle(building,building.halfWidth-wall*0.5f,0.0f,wall,building.halfDepth*2.0f);
+        addLocalObstacle(building,0.0f,-building.halfDepth+wall*0.5f,building.halfWidth*2.0f,wall);
+        addLocalObstacle(building,0.0f,building.halfDepth-wall*0.5f,building.halfWidth*2.0f,wall);
+    }
 
     for(const Instance& instance:m_instances){if(instance.buildingIndex>=0||instance.collisionRadius<0.75f||instance.asset.rfind("village/props/",0)!=0) continue; const Vector2 offset=RotateLocal(instance.position.x,instance.position.z,0.0f); const float radius=instance.collisionRadius*instance.scale; bounds.push_back({instance.center.x+instance.position.x+offset.x-radius,instance.center.z+instance.position.z+offset.y-radius,radius*2.0f,radius*2.0f});}
 

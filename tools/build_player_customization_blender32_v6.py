@@ -1818,33 +1818,38 @@ def import_animation_library(directory):
 
 
 def remap_action_bone_paths(action, armature):
-    """Ensure Action bone paths match the target Mixamo rig; skip if the hierarchy differs."""
+    """Ensure Action bone paths match the target Mixamo rig; drop extra finger bones if absent."""
     target_names = {b.name for b in armature.pose.bones}
-    all_ok = True
-    for fcurve in action.fcurves:
+    matched = 0
+    to_remove = []
+    for fcurve in list(action.fcurves):
         match = re.search(r'pose\.bones\["([^"]+)"\]', fcurve.data_path)
         if not match:
             continue
         source_name = match.group(1)
         if source_name in target_names:
+            matched += 1
             continue
-        suffix = source_name.split(":")[-1].split("_")[-1]
+        base_name = source_name.split(":")[-1]
         candidate = None
         for name in target_names:
-            if name == suffix or name.endswith(":" + suffix) or name.endswith("_" + suffix):
+            if name.split(":")[-1] == base_name:
                 candidate = name
                 break
         if candidate is None:
-            all_ok = False
+            suffix = base_name.split("_")[-1]
+            for name in target_names:
+                if name == suffix or name.endswith(":" + suffix) or name.endswith("_" + suffix):
+                    candidate = name
+                    break
+        if candidate is None:
+            to_remove.append(fcurve)
         else:
             fcurve.data_path = fcurve.data_path.replace('["' + source_name + '"]', '["' + candidate + '"]')
-    if not all_ok:
-        # Caller checks for unresolved paths and omits the clip rather than exporting a broken one.
-        for fcurve in action.fcurves:
-            match = re.search(r'pose\.bones\["([^"]+)"\]', fcurve.data_path)
-            if match and match.group(1) not in target_names:
-                return False
-    return True
+            matched += 1
+    for fc in to_remove:
+        action.fcurves.remove(fc)
+    return matched > 0
 
 
 def attach_animation_library(armature, library):

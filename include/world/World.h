@@ -30,6 +30,7 @@ public:
     void Render(bool withWater = true);
 
     void SetGlobalShader(Shader shader);
+    void SetForestTreeModels(Model* roundTree, Model* pineTree);
 
     void SetSeed(unsigned int seed);
     unsigned int GetSeed() const { return m_config.seed; }
@@ -60,6 +61,7 @@ public:
     void UnloadDistantChunks(Vector3 centerPosition);
     bool IsChunkLoaded(int chunkX, int chunkZ) const;
     bool IsWaterAt(float worldX, float worldZ) const;
+    bool IsTreeAt(float worldX, float worldZ) const;
     int GetLoadedChunkCount() const { return static_cast<int>(m_chunks.size()); }
 
     // World queries
@@ -134,12 +136,14 @@ private:
 
     Shader m_globalShader;
     bool m_hasGlobalShader = false;
+    Model* m_treeRoundModel = nullptr;
+    Model* m_treePineModel = nullptr;
 
     // Streaming parameters: generation / render / unload separated for player-centered design
     static constexpr float CHUNK_UPDATE_INTERVAL = 0.5f;
     static constexpr float CHUNK_LOAD_INTERVAL = 0.12f;
-    static constexpr float GENERATION_RADIUS = 4; // chunks around player to generate
-    static constexpr float RENDER_RADIUS = 5;     // chunks visible
-    static constexpr float UNLOAD_RADIUS = 7;     // chunks to unload (beyond this)
+    static constexpr float GENERATION_RADIUS = 3; // chunks around player to generate
+    static constexpr float RENDER_RADIUS = 3;     // chunks visible
+    static constexpr float UNLOAD_RADIUS = 5;     // chunks to unload (beyond this)
     static constexpr float UNLOAD_DISTANCE_MULTIPLIER = 1.5f;
 };

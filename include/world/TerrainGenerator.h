@@ -66,15 +66,15 @@ private:
     static constexpr int HEIGHT_OCTAVES = 5;
     static constexpr float HEIGHT_PERSISTENCE = 0.6f;
 
-    // Temperature parameters
-    static constexpr float TEMP_FREQUENCY = 0.008f;
-    static constexpr float TEMP_AMPLITUDE = 1.0f;
-    static constexpr int TEMP_OCTAVES = 3;
+    // Temperature parameters (large-scale smooth climate zones)
+    static constexpr float TEMP_FREQUENCY = 0.0022f;
+    static constexpr float TEMP_AMPLITUDE = 0.75f;
+    static constexpr int TEMP_OCTAVES = 2;
 
-    // Humidity parameters
-    static constexpr float HUMIDITY_FREQUENCY = 0.012f;
-    static constexpr float HUMIDITY_AMPLITUDE = 1.0f;
-    static constexpr int HUMIDITY_OCTAVES = 3;
+    // Humidity parameters (large-scale smooth climate zones)
+    static constexpr float HUMIDITY_FREQUENCY = 0.0025f;
+    static constexpr float HUMIDITY_AMPLITUDE = 0.75f;
+    static constexpr int HUMIDITY_OCTAVES = 2;
 
     // Biome parameters
     static constexpr float BIOME_FREQUENCY = 0.005f;

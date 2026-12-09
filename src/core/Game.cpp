@@ -243,6 +243,18 @@ bool Game::Initialize() {
 
         m_world->SetGlobalShader(m_lightingSystem->GetShader());
 
+        auto loadForestModel = [&](const char* path) -> Model* {
+            Model* m = m_assetManager ? m_assetManager->LoadModel(path) : nullptr;
+            if (m && m_lightingSystem) {
+                for (int mat = 0; mat < m->materialCount; ++mat)
+                    m->materials[mat].shader = m_lightingSystem->GetShader();
+            }
+            return m;
+        };
+        m_world->SetForestTreeModels(
+            loadForestModel("models/village/props/tree_round.glb"),
+            loadForestModel("models/village/props/tree_pine.glb"));
+
         if (!m_world->Initialize(worldConfig)) {
 
             TraceLog(LOG_ERROR, "Failed to initialize world!");
@@ -435,6 +447,18 @@ void Game::CreateGameSession() {
     if (!m_world->IsInitialized()) {
 
         m_world->SetGlobalShader(m_lightingSystem->GetShader());
+
+        auto loadForestModel = [&](const char* path) -> Model* {
+            Model* m = m_assetManager ? m_assetManager->LoadModel(path) : nullptr;
+            if (m && m_lightingSystem) {
+                for (int mat = 0; mat < m->materialCount; ++mat)
+                    m->materials[mat].shader = m_lightingSystem->GetShader();
+            }
+            return m;
+        };
+        m_world->SetForestTreeModels(
+            loadForestModel("models/village/props/tree_round.glb"),
+            loadForestModel("models/village/props/tree_pine.glb"));
 
         m_world->Initialize(worldConfig);
 

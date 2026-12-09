@@ -24,6 +24,13 @@ struct TerrainTile {
     int tileWaterCount = 0;
 };
 
+struct ForestTreeInstance {
+    Vector3 position{};
+    float yawDegrees = 0.0f;
+    float scale = 1.0f;
+    bool isPine = false;
+};
+
 class Chunk {
 public:
     Chunk(int x, int z, int size, float tileSize);
@@ -32,6 +39,8 @@ public:
     void Generate(const TerrainGenerator& terrainGenerator, World* world = nullptr);
     void BuildMesh();
     void Render();
+    void RenderTrees(Model* roundTree, Model* pineTree) const;
+    void FilterTrees(const World* world);
     void RenderWater();          // NUOVO: pass trasparente (top acqua)
     void Unload();
 
@@ -53,6 +62,7 @@ public:
 
 private:
     void GenerateTerrain(const TerrainGenerator& terrainGenerator, World* world = nullptr);
+    void GenerateForestTrees(const TerrainGenerator& terrainGenerator, World* world);
     void GenerateColors();
     void CreateTerrainMesh();
     void CreateWaterMesh();      // NUOVO
@@ -80,6 +90,7 @@ private:
     float m_tileSize;
     World* m_world = nullptr;
     std::vector<TerrainTile> m_tiles;
+    std::vector<ForestTreeInstance> m_trees;
     std::vector<Vector3> m_gridLines;
 
     Mesh m_mesh{};

@@ -31,6 +31,11 @@ void World::SetGlobalShader(Shader shader) {
 
 }
 
+void World::SetForestTreeModels(Model* roundTree, Model* pineTree) {
+    m_treeRoundModel = roundTree;
+    m_treePineModel = pineTree;
+}
+
 bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
     try {
         m_config = config;
@@ -38,7 +43,7 @@ bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
         m_terrainGenerator->Initialize(m_config.seed);
         m_lastUpdateTime = 0.0f;
         m_chunkLoadTimer = 0.0f;
-        m_biomeManager.Initialize();
+        m_biomeManager.Initialize(m_config.seed);
         m_initialized = true;
         TraceLog(LOG_INFO, "World initialized with seed: %u", m_config.seed);
         return true;
@@ -71,10 +76,20 @@ void World::Update(float deltaTime) { /* tuo codice identico */
 void World::Render(bool withWater) {
     if (!m_initialized) return;
 
-    // Pass 1: tutti gli opachi (terra + fondale sabbia)
+    int playerCX = 0, playerCZ = 0;
+    WorldToChunk(m_lastPlayerPosition.x, m_lastPlayerPosition.z, playerCX, playerCZ);
+    const int renderR = static_cast<int>(RENDER_RADIUS);
+
+    // Pass 1: tutti gli opachi (terra + fondale sabbia + alberi 3D delle foreste)
     for (const auto& pair : m_chunks) {
         const auto& chunk = pair.second;
-        if (chunk && chunk->IsGenerated() && chunk->HasMesh()) chunk->Render();
+        if (!chunk || !chunk->IsGenerated() || !chunk->HasMesh()) continue;
+        if (std::abs(chunk->GetX() - playerCX) > renderR ||
+            std::abs(chunk->GetZ() - playerCZ) > renderR) continue;
+        chunk->Render();
+        if (m_treeRoundModel || m_treePineModel) {
+            chunk->RenderTrees(m_treeRoundModel, m_treePineModel);
+        }
     }
 
     // Pass 2: acqua trasparente. Depth write off, così l'acqua non copre
@@ -85,12 +100,15 @@ void World::Render(bool withWater) {
         rlDisableDepthMask();
         for (const auto& pair : m_chunks) {
             const auto& chunk = pair.second;
-            if (chunk && chunk->IsGenerated() && chunk->HasWaterMesh()) chunk->RenderWater();
+            if (!chunk || !chunk->IsGenerated() || !chunk->HasWaterMesh()) continue;
+            if (std::abs(chunk->GetX() - playerCX) > renderR ||
+                std::abs(chunk->GetZ() - playerCZ) > renderR) continue;
+            chunk->RenderWater();
         }
         rlEnableDepthMask();
     }
 }
-void World::SetSeed(unsigned int seed) { if(m_config.seed==seed) return; m_config.seed=seed; if(m_terrainGenerator) m_terrainGenerator->SetSeed(seed); m_chunks.clear(); m_roadHeights.clear(); m_builtRoadEdges.clear(); m_roadObstacles.clear(); m_villageCenters.clear(); GenerateInitialChunks(); }
+void World::SetSeed(unsigned int seed) { if(m_config.seed==seed) return; m_config.seed=seed; if(m_terrainGenerator) m_terrainGenerator->SetSeed(seed); m_biomeManager.Initialize(seed); m_chunks.clear(); m_roadHeights.clear(); m_builtRoadEdges.clear(); m_roadObstacles.clear(); m_villageCenters.clear(); GenerateInitialChunks(); }
 Chunk* World::GetChunk(int x,int z){ ChunkKey key={x,z}; auto it=m_chunks.find(key); return (it!=m_chunks.end())?it->second.get():nullptr; }
 
 void World::LoadChunkAt(int x, int z) {
@@ -251,7 +269,10 @@ void World::ForceDryArea(float centerX, float centerZ, float radius) {
                 }
             }
         }
-        if (dirty) chunk->BuildMesh();
+        if (dirty) {
+            chunk->FilterTrees(this);
+            chunk->BuildMesh();
+        }
     }
 }
 
@@ -701,7 +722,10 @@ void World::BuildRoadEdge(int idxA, int idxB) {
                 }
             }
         }
-        if (dirty) chunk->BuildMesh();
+        if (dirty) {
+            chunk->FilterTrees(this);
+            chunk->BuildMesh();
+        }
     }
 
     TraceLog(LOG_INFO, "Built road edge (%d <-> %d): total %zu road tiles", idxA, idxB, m_roadHeights.size());
@@ -736,7 +760,7 @@ float World::GetHeightAt(float worldX, float worldZ) const {
     if (level < TerrainGenerator::SEA_LEVEL) return (float)TerrainGenerator::SEA_LEVEL;
     return (float)level;
 }
-int World::GetBiomeAt(float worldX,float worldZ) const { if(!m_terrainGenerator) return 0; float height=m_terrainGenerator->GenerateHeight(static_cast<int>(worldX/m_config.tileSize),static_cast<int>(worldZ/m_config.tileSize)); float temperature=m_terrainGenerator->GenerateTemperature(static_cast<int>(worldX/m_config.tileSize),static_cast<int>(worldZ/m_config.tileSize)); float humidity=m_terrainGenerator->GenerateHumidity(static_cast<int>(worldX/m_config.tileSize),static_cast<int>(worldZ/m_config.tileSize)); return static_cast<int>(m_biomeManager.GetDominantBiome(static_cast<int>(worldX),static_cast<int>(worldZ),height,temperature,humidity)); }
+int World::GetBiomeAt(float worldX,float worldZ) const { if(!m_terrainGenerator) return 0; const int tx=static_cast<int>(std::floor(worldX/m_config.tileSize)); const int tz=static_cast<int>(std::floor(worldZ/m_config.tileSize)); const int level=m_terrainGenerator->GenerateHeightLevel(tx,tz); float temp=0.5f; return static_cast<int>(m_biomeManager.GetLayeredBiomeAt(tx,tz,level,level<TerrainGenerator::SEA_LEVEL,temp)); }
 void World::GetTileSurface(int tileX, int tileZ, int& height, bool& water) const {
     int level = m_terrainGenerator->GenerateHeightLevel(tileX, tileZ);
     height = level;
@@ -772,5 +796,14 @@ bool World::IsWaterAt(float worldX, float worldZ) const {
     if (GetFlattenedHeight(wx + 0.5f, wz + 0.5f, flatH)) return false;
     if (IsRoadTile(wx, wz)) return false;
     return m_terrainGenerator->GenerateHeightLevel(wx, wz) < TerrainGenerator::SEA_LEVEL;
+}
+bool World::IsTreeAt(float worldX, float worldZ) const {
+    int chunkX, chunkZ, localX, localZ;
+    WorldToChunk(worldX, worldZ, chunkX, chunkZ, localX, localZ);
+    Chunk* chunk = const_cast<World*>(this)->GetChunk(chunkX, chunkZ);
+    if (chunk && chunk->IsGenerated()) {
+        return chunk->GetTile(localX, localZ).hasVegetation;
+    }
+    return false;
 }
 float World::GetChunkDistanceSquared(int chunkX,int chunkZ,Vector3 centerPos) const { int centerCX,centerCZ; WorldToChunk(centerPos.x,centerPos.z,centerCX,centerCZ); int dx=chunkX-centerCX; int dz=chunkZ-centerCZ; return (float)(dx*dx+dz*dz); }

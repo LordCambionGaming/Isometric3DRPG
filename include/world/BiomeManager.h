@@ -3,6 +3,8 @@
 #include <raylib.h>
 #include <vector>
 #include <string>
+#include <memory>
+#include <cstdint>
 
 enum class BiomeType {
     Ocean = 0,
@@ -38,14 +40,19 @@ struct BiomeData {
     float structureChance;
 };
 
+class BiomeLayer;
+
 class BiomeManager {
 public:
     BiomeManager();
-    ~BiomeManager() = default;
+    ~BiomeManager();
 
-    void Initialize();
+    void Initialize(unsigned int seed = 12345);
 
     BiomeType GetBiome(float height, float temperature, float humidity) const;
+    std::vector<BiomeType> GetBiomeArea(int worldX, int worldZ, int width, int height) const;
+    std::vector<int> GetRawBiomeArea(int worldX, int worldZ, int width, int height) const;
+    BiomeType GetLayeredBiomeAt(int worldX, int worldZ, int terrainLevel, bool isWater, float& outTemperature) const;
     const BiomeData& GetBiomeData(BiomeType type) const;
 
     Color GetBiomeColor(BiomeType type, float variation) const;
@@ -61,4 +68,6 @@ private:
     float CalculateBiomeScore(const BiomeData& biome, float height, float temperature, float humidity) const;
 
     std::vector<BiomeData> m_biomes;
+    std::shared_ptr<BiomeLayer> m_biomeLayer;
+    unsigned int m_seed = 12345;
 };

@@ -27,6 +27,7 @@ void Chunk::Generate(const TerrainGenerator& terrainGenerator, World* world) {
     m_world = world;
     if (m_generated) return;
     GenerateTerrain(terrainGenerator, world);
+    GenerateForestTrees(terrainGenerator, world);
     GenerateColors();
     m_generated = true;
 }
@@ -65,6 +66,49 @@ void Chunk::Render() {
     RenderGrid();
 }
 
+void Chunk::RenderTrees(Model* roundTree, Model* pineTree) const {
+    if ((!roundTree || roundTree->meshCount == 0) && (!pineTree || pineTree->meshCount == 0)) return;
+    for (const ForestTreeInstance& tree : m_trees) {
+        Model* model = tree.isPine ? pineTree : roundTree;
+        if (!model || model->meshCount == 0) {
+            model = tree.isPine ? roundTree : pineTree;
+        }
+        if (!model || model->meshCount == 0) continue;
+        DrawModelEx(*model, tree.position, {0.0f, 1.0f, 0.0f}, tree.yawDegrees,
+                    {tree.scale, tree.scale, tree.scale}, WHITE);
+    }
+}
+
+void Chunk::FilterTrees(const World* world) {
+    if (!world || m_trees.empty()) return;
+    m_trees.erase(
+        std::remove_if(m_trees.begin(), m_trees.end(), [&](const ForestTreeInstance& tree) {
+            const int tx = static_cast<int>(std::floor(tree.position.x / m_tileSize));
+            const int tz = static_cast<int>(std::floor(tree.position.z / m_tileSize));
+            float flatH = 0.0f;
+            bool remove = world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
+            if (!remove) {
+                for (int dz = -1; dz <= 1 && !remove; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (world->IsRoadTile(tx + dx, tz + dz)) {
+                            remove = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (remove) {
+                const int lx = tx - m_x * m_size;
+                const int lz = tz - m_z * m_size;
+                if (lx >= 0 && lx < m_size && lz >= 0 && lz < m_size) {
+                    GetTile(lx, lz).hasVegetation = false;
+                }
+            }
+            return remove;
+        }),
+        m_trees.end());
+}
+
 void Chunk::RenderWater() {
     if (m_hasWaterMesh) DrawModel(m_waterModel, GetWorldPosition(), 1.0f, WHITE);
 }
@@ -80,6 +124,7 @@ void Chunk::RenderGrid() const {
 void Chunk::Unload() {
     if (m_hasMesh)      { UnloadModel(m_model);      m_hasMesh = false; }
     if (m_hasWaterMesh) { UnloadModel(m_waterModel); m_hasWaterMesh = false; }
+    m_trees.clear(); m_trees.shrink_to_fit();
     m_gridLines.clear(); m_gridLines.shrink_to_fit();
     m_generated = false;
 }
@@ -98,12 +143,13 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
     const int chunkOffsetX = m_x * m_size;
     const int chunkOffsetZ = m_z * m_size;
 
-    static const BiomeManager fallbackBiome = [] {
+    static const BiomeManager fallbackBiome = [&] {
         BiomeManager bm;
-        bm.Initialize();
+        bm.Initialize(terrainGenerator.GetSeed());
         return bm;
     }();
     const BiomeManager& biomeManager = world ? world->GetBiomeManager() : fallbackBiome;
+    const std::vector<int> rawBiomes = biomeManager.GetRawBiomeArea(chunkOffsetX, chunkOffsetZ, m_size, m_size);
 
     for (int z = 0; z < m_size; z++) {
         for (int x = 0; x < m_size; x++) {
@@ -147,11 +193,123 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
                 }
             }
 
-            tile.temperature = terrainGenerator.GenerateTemperature(worldX, worldZ);
+            const int rawVal = rawBiomes[static_cast<std::size_t>(index)];
+            const int zone = (rawVal >> 8) & 0xF;
+            const int rawId = rawVal & 0xFF;
+            BiomeType biome = (rawId >= 0 && rawId < static_cast<int>(BiomeType::COUNT))
+                ? static_cast<BiomeType>(rawId)
+                : BiomeType::Plains;
+
+            float layerTemp = 0.52f;
+            if (zone == 1) layerTemp = 0.85f;
+            else if (zone == 3) layerTemp = 0.28f;
+            else if (zone == 4) layerTemp = 0.12f;
+
+            if (tile.hasWater) {
+                biome = BiomeType::Ocean;
+            } else if (level >= 13 || (level >= 11 && zone >= 3)) {
+                biome = BiomeType::Mountains;
+            } else if (level <= TerrainGenerator::SEA_LEVEL + 1 && biome != BiomeType::Swamp && zone != 4) {
+                biome = BiomeType::Beach;
+            } else if (level >= 10 && biome != BiomeType::Mountains) {
+                biome = BiomeType::Hills;
+            }
+
+            tile.temperature = layerTemp;
             tile.humidity    = terrainGenerator.GenerateHumidity(worldX, worldZ);
-            const float biomeHeight = terrainGenerator.GenerateHeight(worldX, worldZ);
-            tile.biomeType   = static_cast<int>(biomeManager.GetBiome(biomeHeight, tile.temperature, tile.humidity));
+            tile.biomeType   = static_cast<int>(biome);
             tile.hasVegetation = false;
+        }
+    }
+}
+
+void Chunk::GenerateForestTrees(const TerrainGenerator& terrainGenerator, World* world) {
+    m_trees.clear();
+    const int chunkOffsetX = m_x * m_size;
+    const int chunkOffsetZ = m_z * m_size;
+    const unsigned int seed = terrainGenerator.GetSeed();
+
+    auto hashFloat = [seed](int x, int z, unsigned int salt) -> float {
+        unsigned int h = seed ^ salt;
+        h ^= static_cast<unsigned int>(x) * 374761393u;
+        h ^= static_cast<unsigned int>(z) * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        h ^= (h >> 16);
+        return static_cast<float>(h & 0xFFFFFFu) / static_cast<float>(0x1000000u);
+    };
+
+    // Place at most 1 tree per 2x2 tile cell so forests stay dense yet walkable.
+    for (int z = 0; z < m_size; z += 2) {
+        for (int x = 0; x < m_size; x += 2) {
+            const int cellX = (chunkOffsetX + x) >> 1;
+            const int cellZ = (chunkOffsetZ + z) >> 1;
+            const float cellPick = hashFloat(cellX, cellZ, 0x13579BDFu);
+            const int subIdx = static_cast<int>(cellPick * 4.0f) & 3;
+            const int lx = std::min(m_size - 1, x + (subIdx & 1));
+            const int lz = std::min(m_size - 1, z + ((subIdx >> 1) & 1));
+
+            const TerrainTile& tile = GetTile(lx, lz);
+            if (tile.hasWater || tile.isRoad || tile.isBridge) continue;
+
+            float density = 0.0f;
+            float pineRatio = 0.35f;
+            switch (tile.biomeType) {
+                case 3: // Forest
+                    density = 0.78f;
+                    pineRatio = (tile.temperature < 0.55f || tile.height >= 9.0f) ? 0.65f : 0.35f;
+                    break;
+                case 4: // Hills
+                    density = 0.32f;
+                    pineRatio = 0.75f;
+                    break;
+                case 7: // Swamp
+                    density = 0.28f;
+                    pineRatio = 0.45f;
+                    break;
+                case 2: // Plains
+                    density = 0.10f;
+                    pineRatio = 0.15f;
+                    break;
+                default:
+                    continue;
+            }
+
+            const int worldX = chunkOffsetX + lx;
+            const int worldZ = chunkOffsetZ + lz;
+            if (hashFloat(cellX, cellZ, 0x2468ACE1u) >= density) continue;
+
+            if (world) {
+                float flatH = 0.0f;
+                if (world->GetFlattenedHeight(worldX + 0.5f, worldZ + 0.5f, flatH)) continue;
+                bool nearRoad = false;
+                for (int dz = -1; dz <= 1 && !nearRoad; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (world->IsRoadTile(worldX + dx, worldZ + dz)) {
+                            nearRoad = true;
+                            break;
+                        }
+                    }
+                }
+                if (nearRoad) continue;
+            }
+
+            const float jitterX = (hashFloat(worldX, worldZ, 0x11111111u) - 0.5f) * 0.36f;
+            const float jitterZ = (hashFloat(worldX, worldZ, 0x22222222u) - 0.5f) * 0.36f;
+            const float yawDegrees = hashFloat(worldX, worldZ, 0x33333333u) * 360.0f;
+            const float scale = 0.85f + hashFloat(worldX, worldZ, 0x44444444u) * 0.35f;
+            const bool isPine = hashFloat(worldX, worldZ, 0x55555555u) < pineRatio;
+
+            ForestTreeInstance tree;
+            tree.position = {
+                (static_cast<float>(worldX) + 0.5f + jitterX) * m_tileSize,
+                tile.height * m_tileSize,
+                (static_cast<float>(worldZ) + 0.5f + jitterZ) * m_tileSize
+            };
+            tree.yawDegrees = yawDegrees;
+            tree.scale = scale;
+            tree.isPine = isPine;
+            GetTile(lx, lz).hasVegetation = true;
+            m_trees.push_back(tree);
         }
     }
 }
@@ -183,14 +341,15 @@ void Chunk::CreateTerrainMesh() {
         } else if (t.isRoad) {
             base = {160, 130, 90, 255}; // sentiero in terra battuta
         } else {
+            const bool isCold = (t.temperature < 0.35f);
             switch (t.biomeType) {
                 case 1:  base = {210, 190, 140, 255}; break; // Beach
-                case 2:  base = { 78, 160,  60, 255}; break; // Plains
-                case 3:  base = { 34, 100,  34, 255}; break; // Forest
-                case 4:  base = {110, 130,  70, 255}; break; // Hills
+                case 2:  base = isCold ? Color{135, 165, 145, 255} : Color{ 78, 160,  60, 255}; break; // Plains (cool/temperate)
+                case 3:  base = isCold ? Color{ 38,  88,  72, 255} : Color{ 34, 100,  34, 255}; break; // Forest (taiga/temperate)
+                case 4:  base = isCold ? Color{130, 142, 138, 255} : Color{110, 130,  70, 255}; break; // Hills
                 case 5:
-                    base = (t.height >= 14.0f) ? Color{225, 232, 240, 255}
-                                               : Color{155, 150, 140, 255};
+                    base = (t.height >= 14.0f || isCold) ? Color{225, 232, 240, 255}
+                                                         : Color{155, 150, 140, 255};
                     break; // Mountains
                 case 6:  base = {210, 175, 100, 255}; break; // Desert
                 case 7:  base = { 55,  88,  45, 255}; break; // Swamp

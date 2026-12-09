@@ -64,14 +64,14 @@ float TerrainGenerator::HeightNoise(int x, int z) const {
 }
 
 float TerrainGenerator::TemperatureNoise(int x, int z) const {
-    // Temperature decreases with latitude (z coordinate) and has some noise
-    float latitudeEffect = 0.8f - (std::abs(z) * 0.0001f); // Colder at higher latitudes
-    float noise = PerlinNoise(x * TEMP_FREQUENCY, z * TEMP_FREQUENCY, 1000, TEMP_OCTAVES, 0.5f) * TEMP_AMPLITUDE;
-    return Clamp(latitudeEffect + noise * 0.3f, 0.0f, 1.0f);
+    // Large-scale smooth cold/temperate/hot climate bands centered around 0.5.
+    const float noise = PerlinNoise(x * TEMP_FREQUENCY, z * TEMP_FREQUENCY, 1000, TEMP_OCTAVES, 0.5f) * TEMP_AMPLITUDE;
+    return Clamp(0.5f + noise, 0.0f, 1.0f);
 }
 
 float TerrainGenerator::HumidityNoise(int x, int z) const {
-    return Clamp(PerlinNoise(x * HUMIDITY_FREQUENCY, z * HUMIDITY_FREQUENCY, 2000, HUMIDITY_OCTAVES, 0.5f) * HUMIDITY_AMPLITUDE + 0.5f, 0.0f, 1.0f);
+    const float noise = PerlinNoise(x * HUMIDITY_FREQUENCY, z * HUMIDITY_FREQUENCY, 2000, HUMIDITY_OCTAVES, 0.5f) * HUMIDITY_AMPLITUDE;
+    return Clamp(0.5f + noise, 0.0f, 1.0f);
 }
 
 int TerrainGenerator::GenerateHeightLevel(int worldX, int worldZ) const {
