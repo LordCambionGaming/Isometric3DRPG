@@ -226,6 +226,7 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     m_animCount = count;
     m_animsValid = false;
     m_clipOk.fill(false);
+    m_hurtClipIndex = -1;
     m_animState = AnimState::Idle;
     m_animPhase = 0.0f;
     m_appliedClip = -1;
@@ -245,6 +246,22 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
 
     // Trova le clip per nome all'interno dell'array anims
     auto findClipIndex = [&](const std::string& pattern, const std::string& exclude = "") -> int {
+        // Prima cerca una corrispondenza esatta (es. "Idle" prima di "_MixamoLibrary_Idle").
+        for (int i = 0; i < count; ++i) {
+            if (anims[i].frameCount <= 0 || !IsModelAnimationValid(*m_model, anims[i])) continue;
+            const std::string name = anims[i].name ? anims[i].name : "";
+            if (name == pattern) return i;
+        }
+        // Poi cerca suffissi "_<pattern>" (es. "male_armature_Attack" senza confondere "Attack1H").
+        const std::string suffix = "_" + pattern;
+        for (int i = 0; i < count; ++i) {
+            if (anims[i].frameCount <= 0 || !IsModelAnimationValid(*m_model, anims[i])) continue;
+            const std::string name = anims[i].name ? anims[i].name : "";
+            if (!exclude.empty() && name.find(exclude) != std::string::npos) continue;
+            if (name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                return i;
+            }
+        }
         for (int i = 0; i < count; ++i) {
             if (anims[i].frameCount <= 0 || !IsModelAnimationValid(*m_model, anims[i])) continue;
             const std::string name = anims[i].name ? anims[i].name : "";
@@ -257,20 +274,27 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     int idleIdx = findClipIndex("Idle");
     int walkIdx = findClipIndex("Walk");
     int hurtIdx = findClipIndex("Hurt");
-    int attackIdx = findClipIndex("Attack");
+    int attack1HIdx = findClipIndex("Attack1H");
+    int attack2HIdx = findClipIndex("Attack2H");
+    int bowIdx = findClipIndex("Bow");
+    int attackIdx = findClipIndex("Attack", "1H");
 
-    // Se i nomi non combaciano (es. modelli legacy senza nomi espliciti), usa gli indici standard
-    // senza mai sovrascrivere una clip gia' identificata per nome (es. Hurt all'indice 2).
-    if (idleIdx < 0 && count > kAnimIdle && anims[kAnimIdle].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimIdle])) idleIdx = kAnimIdle;
-    if (walkIdx < 0 && count > kAnimWalk && walkIdx != hurtIdx && anims[kAnimWalk].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimWalk])) walkIdx = kAnimWalk;
-    if (hurtIdx < 0 && count > kAnimHurt && anims[kAnimHurt].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimHurt])) hurtIdx = kAnimHurt;
-    if (attackIdx < 0 && count > kAnimAttack && kAnimAttack != hurtIdx && kAnimAttack != walkIdx && kAnimAttack != idleIdx &&
-        anims[kAnimAttack].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimAttack])) {
-        attackIdx = kAnimAttack;
+    // Se il modello ha clip nominate (es. Idle/Walk/Hurt da Blender/Mixamo), non fare fallback per indice
+    // su slot come l'indice 2 ("Armature|mixamo.com|Layer0") che altrimenti verrebbe scambiato per Attack.
+    const bool hasNamedClips = (idleIdx >= 0 || walkIdx >= 0 || hurtIdx >= 0 || attackIdx >= 0 ||
+                                attack1HIdx >= 0 || attack2HIdx >= 0 || bowIdx >= 0);
+    if (!hasNamedClips) {
+        if (idleIdx < 0 && count > kAnimIdle && anims[kAnimIdle].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimIdle])) idleIdx = kAnimIdle;
+        if (walkIdx < 0 && count > kAnimWalk && walkIdx != hurtIdx && anims[kAnimWalk].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimWalk])) walkIdx = kAnimWalk;
+        if (hurtIdx < 0 && count > kAnimHurt && anims[kAnimHurt].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimHurt])) hurtIdx = kAnimHurt;
+        if (attackIdx < 0 && count > kAnimAttack && kAnimAttack != hurtIdx && kAnimAttack != walkIdx && kAnimAttack != idleIdx &&
+            anims[kAnimAttack].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimAttack])) {
+            attackIdx = kAnimAttack;
+        }
     }
 
-    // Riordina l'array anims in modo che kAnimIdle=0, kAnimWalk=1, kAnimAttack=2, kAnimHurt=3
-    // senza mai segnare m_clipOk=true oltre la dimensione reale dell'array `anims` (`count`).
+    // Riordina l'array anims in modo che kAnimIdle=0, kAnimWalk=1, kAnimAttack=2, kAnimHurt=3, Attack1H=4, Attack2H=5, Bow=6
+    // senza mai confondere Hurt con Attack quando il file ha solo 3 clip (Idle, Walk, Hurt).
     std::vector<ModelAnimation> reordered(kAnimClipCount);
     std::vector<bool> slotFilled(kAnimClipCount, false);
 
@@ -281,11 +305,14 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
         if (kAnimHurt < count) {
             reordered[kAnimHurt] = anims[hurtIdx];
             slotFilled[kAnimHurt] = true;
+            m_hurtClipIndex = kAnimHurt;
         } else if (hurtIdx < count && !slotFilled[hurtIdx]) {
-            // Se count == 3 e Hurt e' all'indice 2 senza Attack, lascialo li' senza out-of-bounds.
-            m_clipOk[static_cast<size_t>(hurtIdx)] = true;
+            m_hurtClipIndex = hurtIdx;
         }
     }
+    if (attack1HIdx >= 0 && kAnimAttack1H < count) { reordered[kAnimAttack1H] = anims[attack1HIdx]; slotFilled[kAnimAttack1H] = true; }
+    if (attack2HIdx >= 0 && kAnimAttack2H < count) { reordered[kAnimAttack2H] = anims[attack2HIdx]; slotFilled[kAnimAttack2H] = true; }
+    if (bowIdx >= 0 && kAnimBow < count) { reordered[kAnimBow] = anims[bowIdx]; slotFilled[kAnimBow] = true; }
 
     for (int i = 0; i < kAnimClipCount && i < count; ++i) {
         if (slotFilled[i]) {
@@ -320,12 +347,14 @@ float Player::ClipDuration(int clip) {
     }
 }
 
-// The grip of the equipped weapon picks the clip. A clip missing from the model falls back to the unarmed Attack.
+// The grip of the equipped weapon picks the clip. A missing TwoHanded clip falls back to Attack1H (sword slash) before unarmed Attack.
 int Player::AttackClipFor(core::WeaponGrip grip) const {
     int clip = kAnimAttack;
     switch (grip) {
         case core::WeaponGrip::OneHanded: clip = kAnimAttack1H; break;
-        case core::WeaponGrip::TwoHanded: clip = kAnimAttack2H; break;
+        case core::WeaponGrip::TwoHanded:
+            clip = HasClip(kAnimAttack2H) ? kAnimAttack2H : kAnimAttack1H;
+            break;
         case core::WeaponGrip::Bow:       clip = kAnimBow;      break;
         case core::WeaponGrip::Unarmed:   clip = kAnimAttack;   break;
     }
@@ -349,8 +378,8 @@ bool Player::StartAttack(Vector3 targetWorld) {
 }
 
 void Player::PlayHurt() {
-    if (!m_model || !m_animsValid || !HasClip(kAnimHurt)) return;
-    m_playClip = kAnimHurt;
+    if (!m_model || !m_animsValid || m_hurtClipIndex < 0 || m_hurtClipIndex >= m_animCount) return;
+    m_playClip = m_hurtClipIndex;
     m_animState = AnimState::Hurt;   // interrupts an attack in progress
     m_animPhase = 0.0f;
 }
@@ -381,6 +410,64 @@ void Player::SampleClipBone(int cIdx, float p, bool isLoop, int boneId,
         const Quaternion qBend = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, -bendRad);
         outR = QuaternionNormalize(QuaternionMultiply(qBend, outR));
     }
+
+    // Procedural attack animation around the shoulder pivot in model space:
+    // - Unarmed: punch (windup + forward jab)
+    // - Armed (sword/melee): overhead/diagonal slash
+    if (m_animState == AnimState::Attack && !HasClip(m_playClip) && m_armBoneR >= 0 &&
+        (boneId == m_armBoneR || boneId == m_forearmBoneR || boneId == m_handBoneR)) {
+        const Vector3 shoulderPos = Vector3Lerp(
+            a.framePoses[f0][m_armBoneR].translation,
+            a.framePoses[f1][m_armBoneR].translation,
+            t);
+
+        const bool unarmed = (m_character.ActiveWeapon().grip == core::WeaponGrip::Unarmed);
+        Quaternion qSwing = QuaternionIdentity();
+        Vector3 extraOffset{ 0.0f, 0.0f, 0.0f };
+
+        if (unarmed) {
+            // Punch: quick windup (0..0.3) -> forward jab (0.3..0.65) -> recover (0.65..1.0)
+            float pitch = 0.0f;
+            float thrust = 0.0f;
+            if (m_animPhase < 0.30f) {
+                const float k = m_animPhase / 0.30f;
+                pitch = 0.45f * std::sin(k * PI * 0.5f);
+            } else if (m_animPhase < 0.65f) {
+                const float k = (m_animPhase - 0.30f) / 0.35f;
+                const float s = std::sin(k * PI);
+                pitch = -1.45f * s;
+                thrust = 0.22f * s;
+            }
+            qSwing = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, pitch);
+            extraOffset = { 0.0f, 0.0f, thrust };
+        } else {
+            // Sword slash: raise arm (0..0.35) -> diagonal sweep across body (0.35..0.75) -> recover
+            float pitch = 0.0f;
+            float yaw = 0.0f;
+            if (m_animPhase < 0.35f) {
+                const float k = m_animPhase / 0.35f;
+                const float s = std::sin(k * PI * 0.5f);
+                pitch = -1.55f * s;
+                yaw = 0.45f * s;
+            } else if (m_animPhase < 0.75f) {
+                const float k = (m_animPhase - 0.35f) / 0.40f;
+                pitch = -1.55f + 2.05f * k;
+                yaw = 0.45f - 1.15f * k;
+            } else {
+                const float k = (m_animPhase - 0.75f) / 0.25f;
+                pitch = 0.50f * (1.0f - k);
+                yaw = -0.70f * (1.0f - k);
+            }
+            const Quaternion qPitch = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, pitch);
+            const Quaternion qYaw = QuaternionFromAxisAngle(Vector3{ 0.0f, 1.0f, 0.0f }, yaw);
+            qSwing = QuaternionNormalize(QuaternionMultiply(qYaw, qPitch));
+        }
+
+        outT = Vector3Add(
+            shoulderPos,
+            Vector3Add(Vector3RotateByQuaternion(Vector3Subtract(outT, shoulderPos), qSwing), extraOffset));
+        outR = QuaternionNormalize(QuaternionMultiply(qSwing, outR));
+    }
 }
 
 void Player::SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vector3& outS) const {
@@ -396,27 +483,12 @@ void Player::SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vect
         outR = QuaternionSlerp(fromR, outR, m_appliedFadeAlpha);
         outS = Vector3Lerp(fromS, outS, m_appliedFadeAlpha);
     }
-    // Procedural fallback when attacking without a dedicated Attack clip:
-    // wind up and swing the weapon arm + slight torso twist.
-    if (m_animState == AnimState::Attack && !HasClip(m_playClip)) {
-        const float swing = std::sin(m_animPhase * PI); // 0 -> 1 -> 0
-        const float windup = std::sin(m_animPhase * 2.0f * PI); // windup then strike
-        if (boneId == m_armBoneR) {
-            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, (-1.35f * swing + 0.35f * windup));
-            outR = QuaternionMultiply(outR, q);
-        } else if (boneId == m_forearmBoneR) {
-            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, -0.55f * swing);
-            outR = QuaternionMultiply(outR, q);
-        } else if (boneId == m_chestBone) {
-            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 0.0f, 1.0f, 0.0f }, 0.35f * swing);
-            outR = QuaternionMultiply(outR, q);
-        }
-    }
 }
 
 bool Player::ApplyClipPose(int clip, float phase, bool loop) {
     if (!m_animsValid || !m_model) return false;
-    if (clip < 0 || clip >= m_animCount || !m_clipOk[static_cast<size_t>(clip)]) {
+    if (clip < 0 || clip >= m_animCount ||
+        (m_animState == AnimState::Hurt ? (clip != m_hurtClipIndex) : !m_clipOk[static_cast<size_t>(clip)])) {
         // Fallback to Idle if current clip is not available
         if (m_clipOk[static_cast<size_t>(kAnimIdle)]) clip = kAnimIdle;
         else return false;

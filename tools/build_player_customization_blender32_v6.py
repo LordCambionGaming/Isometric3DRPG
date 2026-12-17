@@ -1720,9 +1720,71 @@ def animation_label(filename):
         return "Attack2H"
     if "attack1" in stem or "one_hand" in stem or "onehand" in stem or "1h" in stem or "slash" in stem:
         return "Attack1H"
-    if "attack" in stem or "sword" in stem:
+    if "attack" in stem or "sword" in stem or "punch" in stem:
         return "Attack"
     return None
+
+
+MIRROR_ANIMATION_LABELS = {"Attack1H"}
+
+
+def mirror_action_x(armature, action):
+    """Mirror an imported Mixamo action left-to-right across the X=0 plane."""
+    import mathutils
+
+    def mirror_bone_name(name):
+        if "Left" in name:
+            return name.replace("Left", "Right")
+        if "Right" in name:
+            return name.replace("Right", "Left")
+        return name
+
+    def bone_depth(pb):
+        d = 0
+        while pb.parent:
+            pb = pb.parent
+            d += 1
+        return d
+
+    bpy.context.view_layer.objects.active = armature
+    bpy.ops.object.mode_set(mode="POSE")
+    if armature.animation_data is None:
+        armature.animation_data_create()
+    armature.animation_data.action = action
+
+    f0 = int(round(action.frame_range[0]))
+    f1 = int(round(action.frame_range[1]))
+
+    # Sample original armature-space matrices per frame before overwriting the action.
+    sampled = {}
+    for f in range(f0, f1 + 1):
+        bpy.context.scene.frame_set(f)
+        sampled[f] = {pb.name: pb.matrix.copy() for pb in armature.pose.bones}
+
+    mirrored = bpy.data.actions.new(name=action.name + "_Mirrored")
+    armature.animation_data.action = mirrored
+    for pb in armature.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+
+    S = mathutils.Matrix.Scale(-1.0, 4, (1, 0, 0))
+    FlipX = mathutils.Matrix.Scale(-1.0, 4, (1, 0, 0))
+    ordered_bones = sorted(armature.pose.bones, key=bone_depth)
+
+    for f in range(f0, f1 + 1):
+        orig = sampled[f]
+        for pb in ordered_bones:
+            src = mirror_bone_name(pb.name)
+            if src not in orig:
+                continue
+            pb.matrix = S @ orig[src] @ FlipX
+            bpy.context.view_layer.update()
+            pb.keyframe_insert(data_path="rotation_quaternion", frame=f)
+            if "Hips" in pb.name:
+                pb.keyframe_insert(data_path="location", frame=f)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.data.actions.remove(action)
+    return mirrored
 
 
 def remove_objects(objects):
@@ -1766,6 +1828,9 @@ def import_animation_library(directory):
                 remove_objects(imported)
                 continue
             copied = action.copy()
+            if label in MIRROR_ANIMATION_LABELS and armatures:
+                copied = mirror_action_x(armatures[0], copied)
+                log("Animazione specchiata (X): {} <- {}".format(label, path.name))
             copied.name = "_MixamoLibrary_" + label
 
             # Normalizza le F-Curves di traslazione per coordinarle con l'armatura base (su cui è stato applicato transform_apply: scala 0.01 e rotazione X 90°).

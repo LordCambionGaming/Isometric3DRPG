@@ -142,6 +142,7 @@ private:
     std::array<bool, kAnimClipCount> m_clipOk{};  // clip exists and matches the model
     AnimState m_animState = AnimState::Idle;
     int m_playClip = kAnimAttack;  // clip of the current one-shot (Attack or Hurt)
+    int m_hurtClipIndex = -1;      // actual slot of Hurt clip (may be 2 when file has 3 clips)
     float m_animPhase = 0.0f;  // 0..1 inside the current clip
     Vector3 m_attackTarget{};
     bool m_bowReleaseFired = false;
