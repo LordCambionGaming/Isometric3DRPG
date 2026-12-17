@@ -51,15 +51,21 @@ jobs:
         mkdir -p dist
         EXE=$(find build -name Isometric3DRPG -type f | head -1)
         cp "$EXE" dist/
-        
-        # Copia la cartella assets direttamente dalla root del progetto
+
         if [ -d "assets" ]; then
           cp -r assets dist/
         else
           echo "Errore: cartella assets non trovata nella root del repository!"
           exit 1
         fi
-        
+
+        if [ -d "lang" ]; then
+          cp -r lang dist/
+        else
+          echo "Errore: cartella lang non trovata nella root del repository!"
+          exit 1
+        fi
+
         tar -czf Isometric3DRPG-linux.tar.gz -C dist .
 
     - name: Package (Windows)
@@ -68,16 +74,28 @@ jobs:
       run: |
         New-Item -ItemType Directory -Force dist | Out-Null
         $exe = Get-ChildItem -Path build -Recurse -Filter Isometric3DRPG.exe | Select-Object -First 1
+
+        if (-not $exe) {
+            Write-Error "Errore: eseguibile Isometric3DRPG.exe non trovato!"
+            exit 1
+        }
+
         Copy-Item $exe.FullName dist/
-        
-        # Copia la cartella assets direttamente dalla root del progetto
+
         if (Test-Path "assets") {
             Copy-Item -Recurse "assets" dist/
         } else {
             Write-Error "Errore: cartella assets non trovata nella root del repository!"
             exit 1
         }
-        
+
+        if (Test-Path "lang") {
+            Copy-Item -Recurse "lang" dist/
+        } else {
+            Write-Error "Errore: cartella lang non trovata nella root del repository!"
+            exit 1
+        }
+
         Compress-Archive -Path dist/* -DestinationPath Isometric3DRPG-windows.zip
 
     - uses: actions/upload-artifact@v4
