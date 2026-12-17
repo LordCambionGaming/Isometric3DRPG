@@ -211,24 +211,15 @@ float NavigationSystem::CalculateMovementCost(
 
     const float delta = toHeight - fromHeight;
 
-    // Movement cost rules:
-    //
-    // Same level = 1
-    // Descent    = 1
-    // Ascent     = 3
-    //
-    // CanTraverse() is responsible for rejecting
-    // ascents that exceed m_maxStepHeight.
-
+    // Movement cost rules (minimum cost >= 1.0f keeps Manhattan heuristic admissible):
+    //   On road:  flat/descent = 1.0, ascent = 1.5
+    //   Off-road: flat/descent = 3.0, ascent = 6.0
+    const bool onRoad = m_world->IsRoadTile(toX, toZ);
     if (delta > 0.01f) {
-        return 3.0f;
+        return onRoad ? 1.5f : 6.0f;
     }
 
-    if (delta < -0.01f) {
-        return 1.0f;
-    }
-
-    return 1.0f;
+    return onRoad ? 1.0f : 3.0f;
 }
 
 float NavigationSystem::Heuristic(

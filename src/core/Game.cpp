@@ -19,6 +19,8 @@
 
 #include "states/VillageInteriorState.h"
 
+#include "states/ForestEncounterState.h"
+
 #include "entities/Player.h"
 
 #include "core/Timer.h"
@@ -385,6 +387,8 @@ void Game::Shutdown() {
 
 
     if (m_testMob) m_testMob.reset();
+    m_forestMobs.clear();
+    m_forestEncounterCooldown = 0.0f;
 
     if (m_world) m_world.reset();
 
@@ -533,6 +537,23 @@ void Game::CreateGameSession() {
     m_hoveredNpc = nullptr;
 
     m_testMob.reset();
+    if (m_assetManager) {
+        if (!m_chickenModel) {
+            m_chickenModel = m_assetManager->LoadModel("models/entities/gallo.glb");
+            if (m_chickenModel && m_lightingSystem) {
+                for (int mat = 0; mat < m_chickenModel->materialCount; ++mat)
+                    m_chickenModel->materials[mat].shader = m_lightingSystem->GetShader();
+            }
+            m_chickenAnims = m_assetManager->LoadAnimations("models/entities/gallo.glb", m_chickenAnimCount);
+        }
+    }
+    {
+        Vector3 chickenPos = { spawnPos.x + 2.5f, spawnPos.y, spawnPos.z + 1.5f };
+        auto chicken = std::make_unique<Chicken>(chickenPos);
+        chicken->SetModel(m_chickenModel, m_chickenAnims, m_chickenAnimCount);
+        chicken->SetFacing(35.0f);
+        m_testMob = std::move(chicken);
+    }
 
     m_hoveredMob = nullptr;
 
@@ -1143,11 +1164,105 @@ void Game::ExitVillageBuilding() {
 
 }
 
+void Game::EnterForestEncounter() {
+    if (!m_player || !m_world) return;
+    if (m_gameState && m_gameState->GetType() != GameStateType::Playing) return;
+
+    m_exteriorPosition = m_player->GetPosition();
+    const Vector3 toTarget = {
+        m_player->GetMoveTarget().x - m_exteriorPosition.x,
+        0.0f,
+        m_player->GetMoveTarget().z - m_exteriorPosition.z
+    };
+    const float len = std::sqrt(toTarget.x * toTarget.x + toTarget.z * toTarget.z);
+    if (len > 0.01f) {
+        m_forestEntryDir = { toTarget.x / len, 0.0f, toTarget.z / len };
+    } else {
+        m_forestEntryDir = { 0.0f, 0.0f, -1.0f };
+    }
+
+    if (m_camera) {
+        m_exteriorCameraTarget = m_camera->GetTarget();
+        m_exteriorCameraRotation = m_camera->GetRotation();
+        m_exteriorCameraZoom = m_camera->GetZoom();
+        m_camera->SetView(Vector3{ 0.0f, 0.8f, 0.0f }, 3.14159265f * 0.5f, 1.35f);
+    }
+
+    m_forestMobs.clear();
+    const int roll = core::RollDie(3);
+    if (roll == 1) {
+        m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{ -1.5f, 0.0f, -1.5f }, 10, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{  1.8f, 0.0f, -2.2f }, 10, 11));
+    } else if (roll == 2) {
+        m_forestMobs.push_back(std::make_unique<Enemy>("Bandito del Bosco", Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12));
+    } else {
+        m_forestMobs.push_back(std::make_unique<Animal>("Cinghiale Selvatico", Vector3{ -1.2f, 0.0f, -1.8f }, 12, 11));
+    }
+
+    m_player->StopMovement({ 0.0f, 0.0f, 3.8f });
+    m_interactionMenu.Close();
+    SetState(std::make_unique<ForestEncounterState>(this));
+}
+
+void Game::ExitForestEncounter(bool forwardShortcut) {
+    if (m_gameState && m_gameState->GetType() != GameStateType::ForestEncounter) return;
+
+    m_forestMobs.clear();
+    m_forestEncounterCooldown = 6.0f;
+
+    Vector3 exitPos = m_exteriorPosition;
+    if (m_world) {
+        const float baseX = forwardShortcut ? (m_exteriorPosition.x + m_forestEntryDir.x * 10.0f) : m_exteriorPosition.x;
+        const float baseZ = forwardShortcut ? (m_exteriorPosition.z + m_forestEntryDir.z * 10.0f) : m_exteriorPosition.z;
+        const int centerTX = static_cast<int>(std::floor(baseX));
+        const int centerTZ = static_cast<int>(std::floor(baseZ));
+        const std::vector<Rectangle> villageBounds = m_village ? m_village->RoadExclusionBounds() : std::vector<Rectangle>{};
+
+        auto isSafeExitTile = [&](int tx, int tz) -> bool {
+            const float wx = tx + 0.5f;
+            const float wz = tz + 0.5f;
+            if (m_world->IsWaterAt(wx, wz) || m_world->IsTreeAt(wx, wz)) return false;
+            for (const Rectangle& r : villageBounds) {
+                if (CheckCollisionPointRec({ wx, wz }, r)) return false;
+            }
+            return true;
+        };
+
+        bool foundSafe = false;
+        for (int radius = 0; radius <= 8 && !foundSafe; ++radius) {
+            for (int dz = -radius; dz <= radius && !foundSafe; ++dz) {
+                for (int dx = -radius; dx <= radius && !foundSafe; ++dx) {
+                    if (std::abs(dx) != radius && std::abs(dz) != radius) continue;
+                    const int tx = centerTX + dx;
+                    const int tz = centerTZ + dz;
+                    if (isSafeExitTile(tx, tz)) {
+                        const float wx = tx + 0.5f;
+                        const float wz = tz + 0.5f;
+                        exitPos = { wx, m_world->GetHeightAt(wx, wz), wz };
+                        foundSafe = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (m_player) m_player->StopMovement(exitPos);
+    if (m_world) m_world->SetPlayerPosition(exitPos);
+    if (m_camera) {
+        m_camera->SetView(m_exteriorCameraTarget, m_exteriorCameraRotation, m_exteriorCameraZoom);
+        m_camera->FollowTarget(exitPos);
+    }
+
+    SetState(std::make_unique<PlayingState>(this));
+}
+
 
 
 void Game::ResetGameSession() {
 
     if (m_testMob) m_testMob.reset();
+    m_forestMobs.clear();
+    m_forestEncounterCooldown = 0.0f;
 
     m_village.reset();
 
@@ -1207,6 +1322,8 @@ void Game::Update(float deltaTime) {
 
          m_gameState->GetType() == GameStateType::VillageInterior ||
 
+         m_gameState->GetType() == GameStateType::ForestEncounter ||
+
          // Durante il caricamento il villaggio/i confini di navigazione non sono ancora pronti
 
          // (SetStructureBounds e' l'ultimo passo di AdvanceSessionLoading): simulare NPC/mondo/camera
@@ -1228,6 +1345,21 @@ void Game::Update(float deltaTime) {
         }
 
         if (m_camera && m_cameraLocked) m_camera->CenterOn(m_player->GetPosition());
+
+        if (m_forestEncounterCooldown > 0.0f) {
+            m_forestEncounterCooldown = std::max(0.0f, m_forestEncounterCooldown - deltaTime);
+        } else if (m_world && m_gameState && m_gameState->GetType() == GameStateType::Playing && m_player->IsMoving()) {
+            const Vector3 pPos = m_player->GetPosition();
+            const int tx = static_cast<int>(std::floor(pPos.x));
+            const int tz = static_cast<int>(std::floor(pPos.z));
+            float flatH = 0.0f;
+            const bool inVillage = m_world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
+            const bool onRoad = m_world->IsRoadTile(tx, tz);
+            if (!inVillage && !onRoad && m_world->GetBiomeAt(pPos.x, pPos.z) == static_cast<int>(BiomeType::Forest)) {
+                EnterForestEncounter();
+                return;
+            }
+        }
 
     }
 
@@ -1338,8 +1470,9 @@ void Game::Render() {
     const bool interiorDialogue = stateType == GameStateType::VillageDialogue && m_activeBuilding >= 0;
 
     const bool interiorVisible = stateType == GameStateType::VillageInterior || interiorDialogue;
+    const bool forestVisible = stateType == GameStateType::ForestEncounter;
 
-    if (interiorVisible) m_renderer->SetClearColor(BLACK);
+    if (interiorVisible || forestVisible) m_renderer->SetClearColor(BLACK);
 
     else if (m_lightingSystem) m_renderer->SetClearColor(m_lightingSystem->GetSkyColor());
 
@@ -1357,11 +1490,11 @@ void Game::Render() {
 
          (m_gameState->GetType() == GameStateType::VillageDialogue && !interiorDialogue));
 
-    if (((worldVisible && m_world) || (interiorVisible && m_village)) && m_camera) {
+    if (((worldVisible && m_world) || (interiorVisible && m_village) || forestVisible) && m_camera) {
 
         const Camera3D camera = m_camera->GetCamera();
 
-        if (m_lightingSystem && !interiorVisible) {
+        if (m_lightingSystem && !interiorVisible && !forestVisible) {
 
     m_lightingSystem->BeginShadowPass(m_player ? m_player->GetPosition() : camera.target);
 
@@ -1370,6 +1503,8 @@ void Game::Render() {
     if (m_village) m_village->Render(*m_world, m_player ? m_player->GetPosition() : camera.target);
 
     if (m_player) m_player->Render();
+
+    if (m_testMob && m_testMob->IsAlive()) m_testMob->Render(camera);
 
     m_lightingSystem->EndShadowPass();
 
@@ -1383,7 +1518,17 @@ void Game::Render() {
 
 
 
-        if (interiorVisible) {
+        if (forestVisible) {
+
+            const Vector3 playerPosition = m_player ? m_player->GetPosition() : camera.target;
+            const Ray hoverRay = GetMouseRay(GetMousePosition(), camera);
+            ForestEncounterState::RenderClearing(this, camera.position, playerPosition, hoverRay);
+            if (m_player) m_player->Render();
+            for (const auto& mob : m_forestMobs) {
+                if (mob && mob->IsAlive()) mob->Render(camera);
+            }
+
+        } else if (interiorVisible) {
 
             const Vector3 playerPosition = m_player ? m_player->GetPosition() : camera.target;
 

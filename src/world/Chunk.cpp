@@ -74,8 +74,35 @@ void Chunk::RenderTrees(Model* roundTree, Model* pineTree) const {
             model = tree.isPine ? roundTree : pineTree;
         }
         if (!model || model->meshCount == 0) continue;
-        DrawModelEx(*model, tree.position, {0.0f, 1.0f, 0.0f}, tree.yawDegrees,
-                    {tree.scale, tree.scale, tree.scale}, WHITE);
+
+        const Matrix matScale = MatrixScale(tree.scale, tree.scale, tree.scale);
+        const Matrix matRot = MatrixRotateY(tree.yawDegrees * DEG2RAD);
+        const Matrix matTrans = MatrixTranslate(tree.position.x, tree.position.y, tree.position.z);
+        const Matrix matWorld = MatrixMultiply(MatrixMultiply(matScale, matRot), matTrans);
+        const Matrix transform = MatrixMultiply(model->transform, matWorld);
+
+        for (int i = 0; i < model->meshCount; ++i) {
+            const int matIdx = model->meshMaterial[i];
+            Material& mat = model->materials[matIdx];
+            Color& diffuse = mat.maps[MATERIAL_MAP_DIFFUSE].color;
+            const Color origColor = diffuse;
+
+            // Green-dominant materials are foliage; bark and mushroom caps keep their original colors.
+            const bool isLeaf = (origColor.g > origColor.r && origColor.g >= origColor.b);
+            if (isLeaf) {
+                const bool isDarkLayer = (origColor.g < 110);
+                const float shade = isDarkLayer ? 0.78f : 1.0f;
+                diffuse = {
+                    static_cast<unsigned char>(tree.leafColor.r * shade),
+                    static_cast<unsigned char>(tree.leafColor.g * shade),
+                    static_cast<unsigned char>(tree.leafColor.b * shade),
+                    255
+                };
+            }
+
+            DrawMesh(model->meshes[i], mat, transform);
+            diffuse = origColor;
+        }
     }
 }
 
@@ -299,6 +326,29 @@ void Chunk::GenerateForestTrees(const TerrainGenerator& terrainGenerator, World*
             const float scale = 0.85f + hashFloat(worldX, worldZ, 0x44444444u) * 0.35f;
             const bool isPine = hashFloat(worldX, worldZ, 0x55555555u) < pineRatio;
 
+            const bool isCold = (tile.temperature < 0.35f);
+            Color leafBase = {78, 160, 60, 255};
+            switch (tile.biomeType) {
+                case 2: // Plains
+                    leafBase = isCold ? Color{120, 160, 135, 255} : Color{86, 172, 62, 255};
+                    break;
+                case 3: // Forest
+                    leafBase = isCold ? Color{42, 98, 78, 255} : Color{44, 122, 42, 255};
+                    break;
+                case 4: // Hills
+                    leafBase = isCold ? Color{115, 135, 128, 255} : Color{115, 138, 68, 255};
+                    break;
+                case 7: // Swamp
+                    leafBase = Color{62, 96, 48, 255};
+                    break;
+                default:
+                    break;
+            }
+            const int vDelta = static_cast<int>((hashFloat(worldX, worldZ, 0x66666666u) - 0.5f) * 18.0f);
+            const auto clampCh = [](int v) -> unsigned char {
+                return static_cast<unsigned char>(std::max(0, std::min(255, v)));
+            };
+
             ForestTreeInstance tree;
             tree.position = {
                 (static_cast<float>(worldX) + 0.5f + jitterX) * m_tileSize,
@@ -308,6 +358,12 @@ void Chunk::GenerateForestTrees(const TerrainGenerator& terrainGenerator, World*
             tree.yawDegrees = yawDegrees;
             tree.scale = scale;
             tree.isPine = isPine;
+            tree.leafColor = {
+                clampCh(static_cast<int>(leafBase.r) + vDelta),
+                clampCh(static_cast<int>(leafBase.g) + vDelta),
+                clampCh(static_cast<int>(leafBase.b) + vDelta),
+                255
+            };
             GetTile(lx, lz).hasVegetation = true;
             m_trees.push_back(tree);
         }

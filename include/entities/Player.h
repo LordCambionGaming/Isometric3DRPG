@@ -89,6 +89,8 @@ public:
             std::min(m_character.MaxHP(), m_character.vitals.currentHP + amount);
     }
     bool IsAlive() const { return m_character.vitals.currentHP > 0; }
+    bool IsMoving() const { return m_moving; }
+    Vector3 GetMoveTarget() const { return m_target; }
 
 private:
     enum class AnimState { Idle, Walk, Attack, Hurt };

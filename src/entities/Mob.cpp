@@ -1,6 +1,7 @@
 #include "entities/Mob.h"
 #include "core/Localization.h"
 #include <raymath.h>
+#include <cmath>
 
 Mob::Mob(std::string name, MobType type, Vector3 pos, int maxHP, int armorClass)
     : m_name(std::move(name))
@@ -13,12 +14,26 @@ Mob::Mob(std::string name, MobType type, Vector3 pos, int maxHP, int armorClass)
 {}
 
 void Mob::Update(float dt) {
-    // Logica di IA / Idle futuro
+    if (m_model && m_animations && m_animCount > 0 && IsAlive()) {
+        m_animTime += dt;
+        const ModelAnimation& anim = m_animations[0];
+        if (anim.frameCount > 0) {
+            constexpr float kClipDuration = 1.6f;
+            const int frame = static_cast<int>(std::fmod(m_animTime, kClipDuration) / kClipDuration * anim.frameCount) % anim.frameCount;
+            UpdateModelAnimation(*m_model, anim, frame);
+        }
+    }
 }
 
 void Mob::Render(const Camera3D& camera) {
     (void)camera;
     if (!IsAlive()) return;
+
+    if (m_model && m_model->meshCount > 0) {
+        DrawModelEx(*m_model, m_position, { 0.0f, 1.0f, 0.0f }, m_facing,
+                    { m_scale, m_scale, m_scale }, WHITE);
+        return;
+    }
 
     DrawCylinder(m_position, 0.4f, 0.4f, 1.2f, 8, m_color);
     DrawCylinderWires(m_position, 0.41f, 0.41f, 1.21f, 8, DARKGRAY);

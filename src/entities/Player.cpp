@@ -259,24 +259,38 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     int hurtIdx = findClipIndex("Hurt");
     int attackIdx = findClipIndex("Attack");
 
-    // Se i nomi non combaciano (es. modelli legacy come player_animated.glb senza nomi espliciti), usa gli indici standard
+    // Se i nomi non combaciano (es. modelli legacy senza nomi espliciti), usa gli indici standard
+    // senza mai sovrascrivere una clip gia' identificata per nome (es. Hurt all'indice 2).
     if (idleIdx < 0 && count > kAnimIdle && anims[kAnimIdle].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimIdle])) idleIdx = kAnimIdle;
-    if (walkIdx < 0 && count > kAnimWalk && anims[kAnimWalk].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimWalk])) walkIdx = kAnimWalk;
+    if (walkIdx < 0 && count > kAnimWalk && walkIdx != hurtIdx && anims[kAnimWalk].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimWalk])) walkIdx = kAnimWalk;
     if (hurtIdx < 0 && count > kAnimHurt && anims[kAnimHurt].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimHurt])) hurtIdx = kAnimHurt;
-    if (attackIdx < 0 && count > kAnimAttack && anims[kAnimAttack].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimAttack])) attackIdx = kAnimAttack;
+    if (attackIdx < 0 && count > kAnimAttack && kAnimAttack != hurtIdx && kAnimAttack != walkIdx && kAnimAttack != idleIdx &&
+        anims[kAnimAttack].frameCount > 0 && IsModelAnimationValid(*m_model, anims[kAnimAttack])) {
+        attackIdx = kAnimAttack;
+    }
 
     // Riordina l'array anims in modo che kAnimIdle=0, kAnimWalk=1, kAnimAttack=2, kAnimHurt=3
+    // senza mai segnare m_clipOk=true oltre la dimensione reale dell'array `anims` (`count`).
     std::vector<ModelAnimation> reordered(kAnimClipCount);
     std::vector<bool> slotFilled(kAnimClipCount, false);
 
-    if (idleIdx >= 0) { reordered[kAnimIdle] = anims[idleIdx]; slotFilled[kAnimIdle] = true; m_clipOk[kAnimIdle] = true; }
-    if (walkIdx >= 0) { reordered[kAnimWalk] = anims[walkIdx]; slotFilled[kAnimWalk] = true; m_clipOk[kAnimWalk] = true; }
-    if (attackIdx >= 0) { reordered[kAnimAttack] = anims[attackIdx]; slotFilled[kAnimAttack] = true; m_clipOk[kAnimAttack] = true; }
-    if (hurtIdx >= 0) { reordered[kAnimHurt] = anims[hurtIdx]; slotFilled[kAnimHurt] = true; m_clipOk[kAnimHurt] = true; }
+    if (idleIdx >= 0 && kAnimIdle < count) { reordered[kAnimIdle] = anims[idleIdx]; slotFilled[kAnimIdle] = true; }
+    if (walkIdx >= 0 && kAnimWalk < count) { reordered[kAnimWalk] = anims[walkIdx]; slotFilled[kAnimWalk] = true; }
+    if (attackIdx >= 0 && kAnimAttack < count) { reordered[kAnimAttack] = anims[attackIdx]; slotFilled[kAnimAttack] = true; }
+    if (hurtIdx >= 0) {
+        if (kAnimHurt < count) {
+            reordered[kAnimHurt] = anims[hurtIdx];
+            slotFilled[kAnimHurt] = true;
+        } else if (hurtIdx < count && !slotFilled[hurtIdx]) {
+            // Se count == 3 e Hurt e' all'indice 2 senza Attack, lascialo li' senza out-of-bounds.
+            m_clipOk[static_cast<size_t>(hurtIdx)] = true;
+        }
+    }
 
     for (int i = 0; i < kAnimClipCount && i < count; ++i) {
         if (slotFilled[i]) {
             anims[i] = reordered[i];
+            m_clipOk[static_cast<size_t>(i)] = true;
         }
     }
 
@@ -382,6 +396,22 @@ void Player::SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vect
         outR = QuaternionSlerp(fromR, outR, m_appliedFadeAlpha);
         outS = Vector3Lerp(fromS, outS, m_appliedFadeAlpha);
     }
+    // Procedural fallback when attacking without a dedicated Attack clip:
+    // wind up and swing the weapon arm + slight torso twist.
+    if (m_animState == AnimState::Attack && !HasClip(m_playClip)) {
+        const float swing = std::sin(m_animPhase * PI); // 0 -> 1 -> 0
+        const float windup = std::sin(m_animPhase * 2.0f * PI); // windup then strike
+        if (boneId == m_armBoneR) {
+            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, (-1.35f * swing + 0.35f * windup));
+            outR = QuaternionMultiply(outR, q);
+        } else if (boneId == m_forearmBoneR) {
+            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 1.0f, 0.0f, 0.0f }, -0.55f * swing);
+            outR = QuaternionMultiply(outR, q);
+        } else if (boneId == m_chestBone) {
+            const Quaternion q = QuaternionFromAxisAngle(Vector3{ 0.0f, 1.0f, 0.0f }, 0.35f * swing);
+            outR = QuaternionMultiply(outR, q);
+        }
+    }
 }
 
 bool Player::ApplyClipPose(int clip, float phase, bool loop) {
@@ -401,7 +431,8 @@ bool Player::ApplyClipPose(int clip, float phase, bool loop) {
     const float fadeAlpha = rawFade * rawFade * (3.0f - 2.0f * rawFade); // smoothstep
 
     // Skip only if exact same clip, phase, and fade state were already applied
-    if (clip == m_appliedClip && std::fabs(phase - m_appliedPhase) < 1e-4f &&
+    if (m_animState != AnimState::Attack &&
+        clip == m_appliedClip && std::fabs(phase - m_appliedPhase) < 1e-4f &&
         std::fabs(fadeAlpha - m_appliedFadeAlpha) < 1e-4f) {
         return false;
     }

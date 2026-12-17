@@ -29,6 +29,7 @@ struct ForestTreeInstance {
     float yawDegrees = 0.0f;
     float scale = 1.0f;
     bool isPine = false;
+    Color leafColor{56, 130, 48, 255};
 };
 
 class Chunk {

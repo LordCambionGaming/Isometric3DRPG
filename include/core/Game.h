@@ -47,6 +47,9 @@ public:
     core::QuestLog& GetQuestLog() { return m_questLog; }
     void EnterVillageBuilding(int buildingIndex);
     void ExitVillageBuilding();
+    void EnterForestEncounter();
+    void ExitForestEncounter(bool forwardShortcut);
+    std::vector<std::unique_ptr<Mob>>& GetForestEncounterMobs() { return m_forestMobs; }
     void Run();
     void Shutdown();
 
@@ -96,6 +99,9 @@ private:
     Model* m_playerHairModel = nullptr;
     ModelAnimation* m_playerAnims = nullptr; // Idle/Walk/Attack, loaded once via AssetManager (which owns it)
     int m_playerAnimCount = 0;
+    Model* m_chickenModel = nullptr;
+    ModelAnimation* m_chickenAnims = nullptr;
+    int m_chickenAnimCount = 0;
     std::unique_ptr<HUD> m_hud;
     NavigationSystem m_navigation;
     std::unique_ptr<core::CombatSystem> m_combatSystem;
@@ -126,6 +132,9 @@ private:
     int m_activeBuilding = -1;
     int m_pendingBuildingIndex = -1;
     float m_doorTransitionTimer = 0.0f;
+    float m_forestEncounterCooldown = 0.0f;
+    Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
+    std::vector<std::unique_ptr<Mob>> m_forestMobs;
 
     ui::InteractionMenu m_interactionMenu;
 

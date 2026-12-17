@@ -31,6 +31,8 @@ public:
 
     void SetGlobalShader(Shader shader);
     void SetForestTreeModels(Model* roundTree, Model* pineTree);
+    Model* GetForestRoundTreeModel() const { return m_treeRoundModel; }
+    Model* GetForestPineTreeModel() const { return m_treePineModel; }
 
     void SetSeed(unsigned int seed);
     unsigned int GetSeed() const { return m_config.seed; }

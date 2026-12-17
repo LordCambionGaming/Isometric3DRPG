@@ -32,6 +32,13 @@ public:
     bool IsAlive() const { return m_currentHP > 0; }
     bool IsAttackable() const { return m_type != MobType::Pacific && IsAlive(); }
     void SetHovered(bool hovered) { m_hovered = hovered; }
+    void SetModel(Model* model, ModelAnimation* animations = nullptr, int animCount = 0) {
+        m_model = model;
+        m_animations = animations;
+        m_animCount = animCount;
+    }
+    void SetFacing(float yawDegrees) { m_facing = yawDegrees; }
+    void SetScale(float scale) { m_scale = scale; }
 
     virtual void TakeDamage(int damage) {
         m_currentHP = std::max(0, m_currentHP - damage);
@@ -61,6 +68,12 @@ protected:
     Color m_color;
     bool m_hovered = false;
     core::ItemId m_weaponId = core::kNoItem;
+    Model* m_model = nullptr;
+    ModelAnimation* m_animations = nullptr;
+    int m_animCount = 0;
+    float m_animTime = 0.0f;
+    float m_facing = 0.0f;
+    float m_scale = 1.0f;
 };
 
 // --- Nemico Ostile ---
@@ -79,6 +92,13 @@ public:
         : Mob(std::move(name), MobType::Animal, pos, maxHP, armorClass) {
         m_color = ORANGE;
     }
+};
+
+// --- Pollo / Gallo ---
+class Chicken : public Animal {
+public:
+    explicit Chicken(Vector3 pos, int maxHP = 15, int armorClass = 10)
+        : Animal("Gallo", pos, maxHP, armorClass) {}
 };
 
 // --- NPC Pacifico ---
