@@ -22,6 +22,7 @@
 #include "states/ForestEncounterState.h"
 
 #include "entities/Player.h"
+#include "entities/Chicken.h"
 
 #include "core/Timer.h"
 
@@ -387,6 +388,8 @@ void Game::Shutdown() {
 
 
     if (m_testMob) m_testMob.reset();
+    m_wildChickens.clear();
+    m_chickenSpawnTimer = 4.0f;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
 
@@ -548,34 +551,15 @@ void Game::CreateGameSession() {
         }
     }
     {
-        const float ts = worldConfig.tileSize;
+        const float ts = m_world ? m_world->GetConfig().tileSize : 1.0f;
         Vector3 chickenPos = {
             (std::floor((spawnPos.x + 2.0f) / ts) + 0.5f) * ts,
             spawnPos.y,
             (std::floor((spawnPos.z + 1.0f) / ts) + 0.5f) * ts
         };
-        auto chicken = std::make_unique<Chicken>(chickenPos);
-        chicken->SetModel(m_chickenModel, m_chickenAnims, m_chickenAnimCount);
-        chicken->SetFacing(35.0f);
-        chicken->SetTileSize(ts);
-        chicken->SetHomePosition(chickenPos);
-        chicken->SetTileWalkValidator([this, ts](int fromX, int fromZ, int toX, int toZ, float& outY) -> bool {
-            if (!m_world) return false;
-            if (!m_navigation.IsWalkable(toX, toZ)) return false;
-            if (std::abs(toX - fromX) <= 1 && std::abs(toZ - fromZ) <= 1) {
-                if (!m_navigation.CanTraverse(fromX, fromZ, toX, toZ)) return false;
-            } else {
-                const int midX = fromX + (toX > fromX ? 1 : (toX < fromX ? -1 : 0));
-                const int midZ = fromZ + (toZ > fromZ ? 1 : (toZ < fromZ ? -1 : 0));
-                if (!m_navigation.CanTraverse(fromX, fromZ, midX, midZ)) return false;
-                if (!m_navigation.CanTraverse(midX, midZ, toX, toZ)) return false;
-            }
-            const float cx = (static_cast<float>(toX) + 0.5f) * ts;
-            const float cz = (static_cast<float>(toZ) + 0.5f) * ts;
-            outY = m_world->GetHeightAt(cx, cz);
-            return true;
-        });
-        m_testMob = std::move(chicken);
+        m_testMob = CreateChicken(chickenPos, 35.0f);
+        m_wildChickens.clear();
+        m_chickenSpawnTimer = 4.0f;
     }
 
     m_hoveredMob = nullptr;
@@ -1281,9 +1265,150 @@ void Game::ExitForestEncounter(bool forwardShortcut) {
 
 
 
+std::unique_ptr<Chicken> Game::CreateChicken(Vector3 pos, float facingDeg) {
+    const float ts = m_world ? m_world->GetConfig().tileSize : 1.0f;
+    auto chicken = std::make_unique<Chicken>(pos);
+    chicken->SetModel(m_chickenModel, m_chickenAnims, m_chickenAnimCount);
+    chicken->SetFacing(facingDeg);
+    chicken->SetTileSize(ts);
+    chicken->SetHomePosition(pos);
+    chicken->SetTileWalkValidator([this, ts](int fromX, int fromZ, int toX, int toZ, float& outY) -> bool {
+        if (!m_world) return false;
+        if (!m_navigation.IsWalkable(toX, toZ)) return false;
+        if (std::abs(toX - fromX) <= 1 && std::abs(toZ - fromZ) <= 1) {
+            if (!m_navigation.CanTraverse(fromX, fromZ, toX, toZ)) return false;
+        } else {
+            const int midX = fromX + (toX > fromX ? 1 : (toX < fromX ? -1 : 0));
+            const int midZ = fromZ + (toZ > fromZ ? 1 : (toZ < fromZ ? -1 : 0));
+            if (!m_navigation.CanTraverse(fromX, fromZ, midX, midZ)) return false;
+            if (!m_navigation.CanTraverse(midX, midZ, toX, toZ)) return false;
+        }
+        const float cx = (static_cast<float>(toX) + 0.5f) * ts;
+        const float cz = (static_cast<float>(toZ) + 0.5f) * ts;
+        outY = m_world->GetHeightAt(cx, cz);
+        return true;
+    });
+    return chicken;
+}
+
+void Game::UpdateWildChickenSpawner(float dt) {
+    if (!m_world || !m_player || !m_chickenModel) return;
+
+    const Vector3 playerPos = m_player->GetPosition();
+    constexpr float kDespawnDistSq = 48.0f * 48.0f;
+
+    // Rimuove polli morti o troppo lontani dal giocatore (stile passive-mob di Minecraft).
+    m_wildChickens.erase(
+        std::remove_if(m_wildChickens.begin(), m_wildChickens.end(),
+            [&](const std::unique_ptr<Chicken>& c) {
+                if (!c || !c->IsAlive()) return true;
+                const Vector3 cp = c->GetPosition();
+                const float dx = cp.x - playerPos.x;
+                const float dz = cp.z - playerPos.z;
+                return (dx * dx + dz * dz) > kDespawnDistSq;
+            }),
+        m_wildChickens.end());
+
+    // Aggiorna AI e minaccia di tutti i polli selvatici attivi.
+    for (auto& chicken : m_wildChickens) {
+        if (chicken && chicken->IsAlive()) {
+            chicken->SetThreatPosition(playerPos, true);
+            chicken->Update(dt);
+        }
+    }
+
+    // Lo spawn automatico avviene solo di giorno (0.25..0.75 del ciclo giorno/notte).
+    const float timeOfDay = m_lightingSystem ? m_lightingSystem->GetTimeOfDay() : 0.5f;
+    const bool isDaytime = (timeOfDay >= 0.25f && timeOfDay <= 0.75f);
+    if (!isDaytime) return;
+
+    constexpr std::size_t kMaxWildChickens = 6;
+    if (m_wildChickens.size() >= kMaxWildChickens) return;
+
+    m_chickenSpawnTimer -= dt;
+    if (m_chickenSpawnTimer > 0.0f) return;
+
+    auto rand01 = [&]() -> float {
+        m_chickenSpawnRng ^= m_chickenSpawnRng << 13;
+        m_chickenSpawnRng ^= m_chickenSpawnRng >> 17;
+        m_chickenSpawnRng ^= m_chickenSpawnRng << 5;
+        return static_cast<float>(m_chickenSpawnRng & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+    };
+
+    m_chickenSpawnTimer = 5.0f + rand01() * 4.0f;
+
+    const float ts = m_world->GetConfig().tileSize;
+    constexpr float kMinSpawnRadius = 7.0f;
+    constexpr float kMaxSpawnRadius = 22.0f;
+
+    auto isTileOccupied = [&](int tx, int tz) -> bool {
+        if (m_player && m_player->GetTileX() == tx && m_player->GetTileZ() == tz) return true;
+        if (m_testMob && m_testMob->IsAlive()) {
+            const Vector3 mp = m_testMob->GetPosition();
+            if (static_cast<int>(std::floor(mp.x / ts)) == tx && static_cast<int>(std::floor(mp.z / ts)) == tz) return true;
+        }
+        for (const auto& c : m_wildChickens) {
+            if (!c || !c->IsAlive()) continue;
+            const Vector3 cp = c->GetPosition();
+            if (static_cast<int>(std::floor(cp.x / ts)) == tx && static_cast<int>(std::floor(cp.z / ts)) == tz) return true;
+        }
+        return false;
+    };
+
+    // Cerca una casella valida in un anello attorno al giocatore.
+    int anchorX = 0;
+    int anchorZ = 0;
+    bool found = false;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const float angle = rand01() * 6.2831853f;
+        const float dist = kMinSpawnRadius + rand01() * (kMaxSpawnRadius - kMinSpawnRadius);
+        const float wx = playerPos.x + std::cos(angle) * dist;
+        const float wz = playerPos.z + std::sin(angle) * dist;
+        const int tx = static_cast<int>(std::floor(wx / ts));
+        const int tz = static_cast<int>(std::floor(wz / ts));
+        if (!m_navigation.IsWalkable(tx, tz)) continue;
+        if (isTileOccupied(tx, tz)) continue;
+        anchorX = tx;
+        anchorZ = tz;
+        found = true;
+        break;
+    }
+    if (!found) return;
+
+    // Genera un piccolo gruppo (1-2 polli), stile spawn a branchi di Minecraft.
+    const int packSize = (rand01() < 0.55f) ? 2 : 1;
+    for (int i = 0; i < packSize && m_wildChickens.size() < kMaxWildChickens; ++i) {
+        int tx = anchorX;
+        int tz = anchorZ;
+        if (i > 0) {
+            static constexpr int kOffsets[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+            bool placed = false;
+            const int start = static_cast<int>(rand01() * 4.0f) & 3;
+            for (int k = 0; k < 4; ++k) {
+                const int ox = kOffsets[(start + k) & 3][0];
+                const int oz = kOffsets[(start + k) & 3][1];
+                if (m_navigation.IsWalkable(anchorX + ox, anchorZ + oz) && !isTileOccupied(anchorX + ox, anchorZ + oz)) {
+                    tx = anchorX + ox;
+                    tz = anchorZ + oz;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) continue;
+        }
+        const float cx = (static_cast<float>(tx) + 0.5f) * ts;
+        const float cz = (static_cast<float>(tz) + 0.5f) * ts;
+        const float cy = m_world->GetHeightAt(cx, cz);
+        const float facing = rand01() * 360.0f - 180.0f;
+        m_wildChickens.push_back(CreateChicken({ cx, cy, cz }, facing));
+    }
+}
+
 void Game::ResetGameSession() {
 
     if (m_testMob) m_testMob.reset();
+    m_wildChickens.clear();
+    m_chickenSpawnTimer = 4.0f;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
 
@@ -1400,6 +1525,11 @@ void Game::Update(float deltaTime) {
 
     }
 
+    if (!frozen && m_activeBuilding < 0 &&
+        (!m_gameState || m_gameState->GetType() != GameStateType::ForestEncounter)) {
+        UpdateWildChickenSpawner(deltaTime);
+    }
+
     if (m_village && m_world && !frozen) {
 
     const float timeOfDay = m_lightingSystem ? m_lightingSystem->GetTimeOfDay() : 0.5f;
@@ -1409,6 +1539,10 @@ void Game::Update(float deltaTime) {
     if (m_player) occupiedPositions.push_back(m_player->GetPosition());
 
     if (m_testMob && m_testMob->IsAlive()) occupiedPositions.push_back(m_testMob->GetPosition());
+
+    for (const auto& chicken : m_wildChickens) {
+        if (chicken && chicken->IsAlive()) occupiedPositions.push_back(chicken->GetPosition());
+    }
 
     m_navigation.SetOccupiedTiles(occupiedPositions);
 
@@ -1535,6 +1669,10 @@ void Game::Render() {
 
     if (m_testMob && m_testMob->IsAlive()) m_testMob->Render(camera);
 
+    for (const auto& chicken : m_wildChickens) {
+        if (chicken && chicken->IsAlive()) chicken->Render(camera);
+    }
+
     m_lightingSystem->EndShadowPass();
 
 }
@@ -1595,6 +1733,13 @@ void Game::Render() {
 
             }
 
+            for (const auto& chicken : m_wildChickens) {
+                if (chicken && chicken->IsAlive()) {
+                    chicken->SetHovered(m_hoveredMob == chicken.get());
+                    chicken->Render(camera);
+                }
+            }
+
         }
 
 
@@ -1643,6 +1788,12 @@ void Game::Render() {
 
             m_testMob->RenderOverlay(camera);
 
+        }
+
+        if (worldVisible) {
+            for (const auto& chicken : m_wildChickens) {
+                if (chicken && chicken->IsAlive()) chicken->RenderOverlay(camera);
+            }
         }
 
 
@@ -2061,6 +2212,17 @@ void Game::Render() {
 
         }
 
+        if (!m_hoveredMob) {
+            for (const auto& chicken : m_wildChickens) {
+                if (!chicken || !chicken->IsAlive()) continue;
+                const Vector3 cp = chicken->GetPosition();
+                if ((int)std::floor(cp.x) == bestTileX && (int)std::floor(cp.z) == bestTileZ) {
+                    m_hoveredMob = chicken.get();
+                    break;
+                }
+            }
+        }
+
 
 
         
@@ -2196,6 +2358,10 @@ void Game::Render() {
                 if (m_testMob && m_testMob->IsAlive())
 
                     mobPositions.push_back(m_testMob->GetPosition());
+
+                for (const auto& chicken : m_wildChickens) {
+                    if (chicken && chicken->IsAlive()) mobPositions.push_back(chicken->GetPosition());
+                }
 
                 m_navigation.SetOccupiedTiles(mobPositions);
 

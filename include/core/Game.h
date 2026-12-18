@@ -27,6 +27,7 @@ class HUD;
 class ItemVisuals; 
 class Village;
 struct VillageNpc;
+class Chicken;
 
 class Game {
 public:
@@ -135,6 +136,12 @@ private:
     float m_forestEncounterCooldown = 0.0f;
     Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
     std::vector<std::unique_ptr<Mob>> m_forestMobs;
+    std::vector<std::unique_ptr<Chicken>> m_wildChickens;
+    float m_chickenSpawnTimer = 4.0f;
+    unsigned int m_chickenSpawnRng = 0xC0FFEE42u;
+
+    std::unique_ptr<Chicken> CreateChicken(Vector3 pos, float facingDeg);
+    void UpdateWildChickenSpawner(float dt);
 
     ui::InteractionMenu m_interactionMenu;
 

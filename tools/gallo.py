@@ -5,8 +5,9 @@ Coda: tubi curvi sottili a falce. Zampe rastremate, piedi a stella.
 """
 import os, math
 import bpy, bmesh
-OUT_DIR = os.path.expanduser("~/workspace/proactivity/gallo-v12")
+OUT_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "models", "entities"))
 GLB_PATH = os.path.join(OUT_DIR, "gallo.glb")
+os.makedirs(OUT_DIR, exist_ok=True)
 PREVIEW_PATH = os.path.join(OUT_DIR, "anteprima.png")
 PROFILE_PATH = os.path.join(OUT_DIR, "profilo.png")
 R = math.radians
@@ -162,19 +163,23 @@ bpy.ops.object.join()
 pollo = bpy.context.active_object; pollo.name = "Gallo"
 
 # ---------------------------------------------------------------- armature
+import mathutils
+
 bpy.ops.object.armature_add(enter_editmode=True, location=(0, 0, 0))
 arm = bpy.context.active_object
 arm.name = "Armature"
 arm.show_in_front = True
+# Pivot di Body al centro del petto/bacino così il beccare inclina il corpo in modo naturale.
+# Pivot di Head dentro la sommità del collo (centro della sfera testa) per evitare distacchi.
 bones_def = {
     "Root":   ((0, 0, 0.0), (0, 0, 0.06), None),
-    "Body":   ((0, 0, 0.06), (0, -0.02, 0.32), "Root"),
-    "Head":   ((0, 0.155, 0.54), (0, 0.23, 0.68), "Body"),
-    "Wing_L": ((-0.13, 0.0, 0.39), (-0.15, -0.18, 0.26), "Body"),
-    "Wing_R": ((0.13, 0.0, 0.39), (0.15, -0.18, 0.26), "Body"),
-    "Leg_L":  ((-0.075, 0, 0.18), (-0.075, 0, 0.02), "Root"),
-    "Leg_R":  ((0.075, 0, 0.18), (0.075, 0, 0.02), "Root"),
-    "Tail":   ((0, -0.22, 0.44), (0, -0.45, 0.64), "Body"),
+    "Body":   ((0, 0.0, 0.28), (0, 0.0, 0.44), "Root"),
+    "Head":   ((0, 0.20, 0.61), (0, 0.25, 0.72), "Body"),
+    "Wing_L": ((-0.13, 0.02, 0.39), (-0.15, -0.18, 0.26), "Body"),
+    "Wing_R": ((0.13, 0.02, 0.39), (0.15, -0.18, 0.26), "Body"),
+    "Leg_L":  ((-0.075, 0, 0.19), (-0.075, 0, 0.02), "Root"),
+    "Leg_R":  ((0.075, 0, 0.19), (0.075, 0, 0.02), "Root"),
+    "Tail":   ((0, -0.20, 0.42), (0, -0.42, 0.62), "Body"),
 }
 eb = arm.data.edit_bones
 for b in list(eb):
@@ -189,6 +194,22 @@ for name, (head, tail, parent) in bones_def.items():
     created[name] = b
 bpy.ops.object.mode_set(mode='OBJECT')
 
+# Sfumatura morbida tra Body e Head lungo il collo (z=0.50..0.64) così la testa non si stacca mai.
+vg_body = pollo.vertex_groups.get("Body")
+vg_head = pollo.vertex_groups.get("Head")
+if vg_body and vg_head:
+    body_idx = vg_body.index
+    head_idx = vg_head.index
+    for v in pollo.data.vertices:
+        # Solo i vertici che appartengono esclusivamente a Body nella parte alta del collo.
+        groups = {g.group: g.weight for g in v.groups}
+        if body_idx in groups and head_idx not in groups and v.co.y > 0.11 and v.co.z > 0.49:
+            t = max(0.0, min(1.0, (v.co.z - 0.49) / (0.64 - 0.49)))
+            hw = t * 0.65
+            bw = 1.0 - hw
+            vg_body.add([v.index], bw, 'REPLACE')
+            vg_head.add([v.index], hw, 'REPLACE')
+
 bpy.ops.object.select_all(action='DESELECT')
 pollo.select_set(True)
 arm.select_set(True)
@@ -199,7 +220,7 @@ for mod in pollo.modifiers:
         mod.object = arm
         mod.use_vertex_groups = True
 for pb in arm.pose.bones:
-    pb.rotation_mode = 'XYZ'
+    pb.rotation_mode = 'QUATERNION'
 
 # ---------------------------------------------------------------- animazioni
 if not arm.animation_data:
@@ -207,25 +228,34 @@ if not arm.animation_data:
 adt = arm.animation_data
 adt.action = None
 
+def world_rot_to_local_quat(bone_name, rx=0.0, ry=0.0, rz=0.0):
+    """Converte una rotazione Euler in spazio mondo (X=pitch, Y=roll, Z=yaw) nel quaternione locale dell'osso."""
+    rest_rot = arm.data.bones[bone_name].matrix_local.to_3x3()
+    world_rot = mathutils.Euler((rx, ry, rz), 'XYZ').to_matrix()
+    local_rot = rest_rot.inverted() @ world_rot @ rest_rot
+    return local_rot.to_quaternion()
+
+def world_loc_to_local(bone_name, dx=0.0, dy=0.0, dz=0.0):
+    """Converte uno spostamento in spazio mondo nel vettore locale dell'osso."""
+    rest_rot = arm.data.bones[bone_name].matrix_local.to_3x3()
+    return rest_rot.inverted() @ mathutils.Vector((dx, dy, dz))
+
 def reset_pose():
     for pb in arm.pose.bones:
         pb.location = (0, 0, 0)
-        pb.rotation_euler = (0, 0, 0)
+        pb.rotation_quaternion = (1, 0, 0, 0)
         pb.scale = (1, 1, 1)
 
 def key(bone, frame, loc=None, rot=None, scl=None):
     pb = arm.pose.bones[bone]
     if loc is not None:
-        pb.location = loc
-    if rot is not None:
-        pb.rotation_euler = rot
-    if scl is not None:
-        pb.scale = scl
-    if loc is not None:
+        pb.location = world_loc_to_local(bone, loc[0], loc[1], loc[2])
         pb.keyframe_insert(data_path="location", frame=frame)
     if rot is not None:
-        pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+        pb.rotation_quaternion = world_rot_to_local_quat(bone, rot[0], rot[1], rot[2])
+        pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
     if scl is not None:
+        pb.scale = scl
         pb.keyframe_insert(data_path="scale", frame=frame)
 
 R = math.radians
@@ -241,6 +271,7 @@ def make_action(name, nframes, build_fn):
     build_fn()
     track = adt.nla_tracks.new()
     track.name = name
+    track.mute = True
     strip = track.strips.new(name, 1, action)
     strip.frame_start = 1
     strip.frame_end = nframes
@@ -249,87 +280,113 @@ def make_action(name, nframes, build_fn):
     adt.action = None
     return action
 
+# Convenzione assi mondo (Blender, becco verso +Y, alto verso +Z, destra verso +X):
+#   rx > 0: inclina il fronte verso l'alto | rx < 0: inclina il fronte verso il basso
+#   ry > 0: inclina l'alto verso sinistra  | ry < 0: inclina l'alto verso destra
+#   rz > 0: ruota (yaw) verso sinistra     | rz < 0: ruota (yaw) verso destra
+
 def build_idle():
-    key("Body", 1, scl=(1, 1, 1))
-    key("Body", 30, scl=(1.02, 1.03, 1.02))
-    key("Body", 60, scl=(1, 1, 1))
+    key("Body", 1, loc=(0, 0, 0), rot=(0, 0, 0))
+    key("Body", 30, loc=(0, 0, 0.004), rot=(R(1.5), 0, 0))
+    key("Body", 60, loc=(0, 0, 0), rot=(0, 0, 0))
     key("Head", 1, rot=(0, 0, 0))
-    key("Head", 20, rot=(R(-4), 0, R(7)))
-    key("Head", 40, rot=(R(-2), 0, R(-7)))
+    key("Head", 18, rot=(R(3), R(2), R(7)))
+    key("Head", 42, rot=(R(-2), R(-2), R(-7)))
     key("Head", 60, rot=(0, 0, 0))
     key("Tail", 1, rot=(0, 0, 0))
-    key("Tail", 30, rot=(R(3), 0, 0))
+    key("Tail", 30, rot=(R(-3), 0, 0))
     key("Tail", 60, rot=(0, 0, 0))
 make_action("Idle", 60, build_idle)
 
 def build_walk():
-    for f, l_leg, r_leg, bob in [
-        (1, -0.55, 0.55, 0.0),
-        (8, 0.0, 0.0, 0.012),
-        (15, 0.55, -0.55, 0.0),
-        (23, 0.0, 0.0, 0.012),
-        (30, -0.55, 0.55, 0.0),
+    for f, l_leg, r_leg, bob, roll, head_p in [
+        (1,  -26,  26, 0.000,  2.5,  3),
+        (8,    0,   0, 0.010,  0.0, -4),
+        (15,  26, -26, 0.000, -2.5,  3),
+        (23,   0,   0, 0.010,  0.0, -4),
+        (30, -26,  26, 0.000,  2.5,  3),
     ]:
-        key("Leg_L", f, rot=(l_leg, 0, 0))
-        key("Leg_R", f, rot=(r_leg, 0, 0))
-        key("Body", f, loc=(0, 0, bob), rot=(R(1), 0, R(2) if f % 15 == 0 else R(-2)))
-    key("Wing_L", 1, rot=(0, 0, R(6)))
-    key("Wing_L", 30, rot=(0, 0, R(6)))
-    key("Wing_R", 1, rot=(0, 0, R(-6)))
-    key("Wing_R", 30, rot=(0, 0, R(-6)))
-    key("Head", 1, rot=(0, 0, 0))
-    key("Head", 15, rot=(R(-3), 0, 0))
-    key("Head", 30, rot=(0, 0, 0))
+        key("Leg_L", f, rot=(R(l_leg), 0, 0))
+        key("Leg_R", f, rot=(R(r_leg), 0, 0))
+        key("Body", f, loc=(0, 0, bob), rot=(R(-2), R(roll), 0))
+        key("Head", f, rot=(R(head_p), 0, 0))
+    key("Wing_L", 1, rot=(0, R(-5), 0))
+    key("Wing_L", 15, rot=(0, R(-10), 0))
+    key("Wing_L", 30, rot=(0, R(-5), 0))
+    key("Wing_R", 1, rot=(0, R(5), 0))
+    key("Wing_R", 15, rot=(0, R(10), 0))
+    key("Wing_R", 30, rot=(0, R(5), 0))
+    key("Tail", 1, rot=(R(2), 0, 0))
+    key("Tail", 15, rot=(R(-2), 0, 0))
+    key("Tail", 30, rot=(R(2), 0, 0))
 make_action("Walk", 30, build_walk)
 
 def build_run():
-    for f, l_leg, r_leg in [(1, -0.9, 0.9), (6, 0.0, 0.0), (12, 0.9, -0.9),
-                            (18, 0.0, 0.0), (24, -0.9, 0.9)]:
-        key("Leg_L", f, rot=(l_leg, 0, 0))
-        key("Leg_R", f, rot=(r_leg, 0, 0))
-    for f in (1, 6, 12, 18, 24):
-        key("Body", f, loc=(0, 0, 0.015 if f % 12 == 1 else 0.0), rot=(R(-12), 0, 0))
-    for f, flap in [(1, 10), (6, 26), (12, 10), (18, 26), (24, 10)]:
-        key("Wing_L", f, rot=(0, 0, R(flap)))
-        key("Wing_R", f, rot=(0, 0, R(-flap)))
-    key("Head", 1, rot=(R(-8), 0, 0))
-    key("Head", 24, rot=(R(-8), 0, 0))
-    key("Tail", 1, rot=(R(-8), 0, 0))
-    key("Tail", 24, rot=(R(-8), 0, 0))
+    for f, l_leg, r_leg, bob, flap in [
+        (1,  -42,  42, 0.014, 12),
+        (6,    0,   0, 0.000, 30),
+        (12,  42, -42, 0.014, 12),
+        (18,   0,   0, 0.000, 30),
+        (24, -42,  42, 0.014, 12),
+    ]:
+        key("Leg_L", f, rot=(R(l_leg), 0, 0))
+        key("Leg_R", f, rot=(R(r_leg), 0, 0))
+        key("Body", f, loc=(0, 0, bob), rot=(R(-12), 0, 0))
+        key("Wing_L", f, rot=(0, R(-flap), 0))
+        key("Wing_R", f, rot=(0, R(flap), 0))
+    key("Head", 1, rot=(R(10), 0, 0))
+    key("Head", 24, rot=(R(10), 0, 0))
+    key("Tail", 1, rot=(R(8), 0, 0))
+    key("Tail", 24, rot=(R(8), 0, 0))
 make_action("Run", 24, build_run)
 
 def build_peck():
-    key("Head", 1, rot=(0, 0, 0))
+    # Tutto il corpo si inchina in avanti e la testa ruota sul collo senza mai staccarsi.
     key("Body", 1, loc=(0, 0, 0), rot=(0, 0, 0))
-    for base in [5, 17, 29]:
-        key("Head", base, rot=(R(-55), 0, 0))
-        key("Head", base + 4, rot=(R(-78), 0, 0))
-        key("Head", base + 8, rot=(R(-10), 0, 0))
-        key("Body", base, loc=(0, 0, -0.015), rot=(R(-5), 0, 0))
-    key("Head", 40, rot=(0, 0, 0))
+    key("Head", 1, rot=(0, 0, 0))
+    key("Tail", 1, rot=(0, 0, 0))
+    for base in (6, 18, 30):
+        key("Body", base - 2, loc=(0, 0, -0.012), rot=(R(-18), 0, 0))
+        key("Head", base - 2, rot=(R(-22), 0, 0))
+        key("Tail", base - 2, rot=(R(12), 0, 0))
+
+        key("Body", base + 2, loc=(0, 0, -0.028), rot=(R(-30), 0, 0))
+        key("Head", base + 2, rot=(R(-36), 0, 0))
+        key("Tail", base + 2, rot=(R(18), 0, 0))
+
+        key("Body", base + 6, loc=(0, 0, -0.010), rot=(R(-14), 0, 0))
+        key("Head", base + 6, rot=(R(-10), 0, 0))
+        key("Tail", base + 6, rot=(R(8), 0, 0))
     key("Body", 40, loc=(0, 0, 0), rot=(0, 0, 0))
+    key("Head", 40, rot=(0, 0, 0))
+    key("Tail", 40, rot=(0, 0, 0))
 make_action("Peck", 40, build_peck)
 
 def build_look():
     key("Head", 1, rot=(0, 0, 0))
-    key("Head", 10, rot=(0, 0, R(-30)))
-    key("Head", 20, rot=(0, 0, R(-30)))
-    key("Head", 30, rot=(0, 0, R(30)))
-    key("Head", 40, rot=(0, 0, R(30)))
-    key("Head", 50, rot=(R(-15), 0, 0))
+    key("Head", 10, rot=(R(2), R(5), R(30)))
+    key("Head", 20, rot=(R(2), R(5), R(30)))
+    key("Head", 32, rot=(R(2), R(-5), R(-30)))
+    key("Head", 42, rot=(R(2), R(-5), R(-30)))
+    key("Head", 52, rot=(R(10), 0, 0))
     key("Head", 60, rot=(0, 0, 0))
-    key("Body", 1, scl=(1, 1, 1))
-    key("Body", 30, scl=(1.015, 1.015, 1.015))
-    key("Body", 60, scl=(1, 1, 1))
+    key("Body", 1, loc=(0, 0, 0), rot=(0, 0, 0))
+    key("Body", 15, loc=(0, 0, 0.003), rot=(0, 0, R(6)))
+    key("Body", 37, loc=(0, 0, 0.003), rot=(0, 0, R(-6)))
+    key("Body", 60, loc=(0, 0, 0), rot=(0, 0, 0))
 make_action("LookAround", 60, build_look)
 
 # ---------------------------------------------------------------- export GLB
+# Le tracce NLA restano mutate durante la valutazione della posa ma vengono esportate
+# come clip distinte (una per azione).
 scene.frame_set(1)
-adt.action = bpy.data.actions.get("Idle")
+adt.action = None
+reset_pose()
 bpy.ops.export_scene.gltf(
     filepath=GLB_PATH,
     export_format='GLB',
     export_animations=True,
+    export_nla_strips=True,
     export_skins=True,
     export_apply=False,
     export_yup=True,
