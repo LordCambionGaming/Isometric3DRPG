@@ -1725,7 +1725,7 @@ def animation_label(filename):
     return None
 
 
-MIRROR_ANIMATION_LABELS = {"Attack1H"}
+MIRROR_ANIMATION_LABELS = set()
 
 
 def mirror_action_x(armature, action):

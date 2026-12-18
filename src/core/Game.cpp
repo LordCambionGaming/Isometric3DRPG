@@ -548,10 +548,33 @@ void Game::CreateGameSession() {
         }
     }
     {
-        Vector3 chickenPos = { spawnPos.x + 2.5f, spawnPos.y, spawnPos.z + 1.5f };
+        const float ts = worldConfig.tileSize;
+        Vector3 chickenPos = {
+            (std::floor((spawnPos.x + 2.0f) / ts) + 0.5f) * ts,
+            spawnPos.y,
+            (std::floor((spawnPos.z + 1.0f) / ts) + 0.5f) * ts
+        };
         auto chicken = std::make_unique<Chicken>(chickenPos);
         chicken->SetModel(m_chickenModel, m_chickenAnims, m_chickenAnimCount);
         chicken->SetFacing(35.0f);
+        chicken->SetTileSize(ts);
+        chicken->SetHomePosition(chickenPos);
+        chicken->SetTileWalkValidator([this, ts](int fromX, int fromZ, int toX, int toZ, float& outY) -> bool {
+            if (!m_world) return false;
+            if (!m_navigation.IsWalkable(toX, toZ)) return false;
+            if (std::abs(toX - fromX) <= 1 && std::abs(toZ - fromZ) <= 1) {
+                if (!m_navigation.CanTraverse(fromX, fromZ, toX, toZ)) return false;
+            } else {
+                const int midX = fromX + (toX > fromX ? 1 : (toX < fromX ? -1 : 0));
+                const int midZ = fromZ + (toZ > fromZ ? 1 : (toZ < fromZ ? -1 : 0));
+                if (!m_navigation.CanTraverse(fromX, fromZ, midX, midZ)) return false;
+                if (!m_navigation.CanTraverse(midX, midZ, toX, toZ)) return false;
+            }
+            const float cx = (static_cast<float>(toX) + 0.5f) * ts;
+            const float cz = (static_cast<float>(toZ) + 0.5f) * ts;
+            outY = m_world->GetHeightAt(cx, cz);
+            return true;
+        });
         m_testMob = std::move(chicken);
     }
 
@@ -1366,6 +1389,12 @@ void Game::Update(float deltaTime) {
 
 
     if (m_testMob && !frozen) {
+
+        if (auto* chicken = dynamic_cast<Chicken*>(m_testMob.get())) {
+
+            if (m_player) chicken->SetThreatPosition(m_player->GetPosition(), true);
+
+        }
 
         m_testMob->Update(deltaTime);
 
