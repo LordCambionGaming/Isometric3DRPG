@@ -107,16 +107,18 @@ void Chunk::RenderTrees(Model* roundTree, Model* pineTree) const {
     }
 }
 
-void Chunk::RenderRocks(const std::vector<Model*>& rockModels) const {
+void Chunk::RenderRocks(const std::vector<Model*>& rockModels, const std::vector<Vector3>& rockOffsets) const {
     if (rockModels.empty() || m_rocks.empty()) return;
     for (const RockInstance& rock : m_rocks) {
         const std::size_t idx = static_cast<std::size_t>(rock.variant) % rockModels.size();
         Model* model = rockModels[idx];
         if (!model || model->meshCount <= 0) continue;
+        const Vector3 offset = (idx < rockOffsets.size()) ? rockOffsets[idx] : Vector3{ 0.0f, 0.0f, 0.0f };
+        const Matrix matCenter = MatrixTranslate(offset.x, offset.y, offset.z);
         const Matrix matScale = MatrixScale(rock.scale, rock.scale, rock.scale);
         const Matrix matRot = MatrixRotateY(rock.yawDegrees * DEG2RAD);
         const Matrix matTrans = MatrixTranslate(rock.position.x, rock.position.y, rock.position.z);
-        const Matrix worldMat = MatrixMultiply(MatrixMultiply(matScale, matRot), matTrans);
+        const Matrix worldMat = MatrixMultiply(MatrixMultiply(MatrixMultiply(matCenter, matScale), matRot), matTrans);
         for (int i = 0; i < model->meshCount; ++i) {
             const int matIdx = model->meshMaterial[i];
             DrawMesh(model->meshes[i], model->materials[matIdx], worldMat);
@@ -128,54 +130,239 @@ void Chunk::FilterRocks(const World* world) {
     if (!world || m_rocks.empty()) return;
     m_rocks.erase(
         std::remove_if(m_rocks.begin(), m_rocks.end(), [&](const RockInstance& rock) {
-            const int tx = static_cast<int>(std::floor(rock.position.x / m_tileSize));
-            const int tz = static_cast<int>(std::floor(rock.position.z / m_tileSize));
-            float flatH = 0.0f;
-            if (world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH)) return true;
-            if (world->IsRoadTile(tx, tz)) return true;
-            return false;
+            const int fp = std::max(1, rock.footprint);
+            const int baseTX = static_cast<int>(std::floor(rock.position.x / m_tileSize - (fp - 1) * 0.5f));
+            const int baseTZ = static_cast<int>(std::floor(rock.position.z / m_tileSize - (fp - 1) * 0.5f));
+
+            bool remove = false;
+            for (int fz = 0; fz < fp && !remove; ++fz) {
+                for (int fx = 0; fx < fp && !remove; ++fx) {
+                    const int tx = baseTX + fx;
+                    const int tz = baseTZ + fz;
+                    float flatH = 0.0f;
+                    if (world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH)) {
+                        remove = true;
+                        break;
+                    }
+                    for (int dz = -1; dz <= 1 && !remove; ++dz) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (world->IsRoadTile(tx + dx, tz + dz)) {
+                                remove = true;
+                                break;
+                            }
+                        }
+                    }
+                    const int lx = tx - m_x * m_size;
+                    const int lz = tz - m_z * m_size;
+                    if (!remove && lx >= 0 && lx < m_size && lz >= 0 && lz < m_size) {
+                        const TerrainTile& tile = GetTile(lx, lz);
+                        if (tile.isRoad || tile.isBridge) remove = true;
+                    }
+                }
+            }
+            if (remove) {
+                for (int fz = 0; fz < fp; ++fz) {
+                    for (int fx = 0; fx < fp; ++fx) {
+                        const int lx = (baseTX + fx) - m_x * m_size;
+                        const int lz = (baseTZ + fz) - m_z * m_size;
+                        if (lx >= 0 && lx < m_size && lz >= 0 && lz < m_size) {
+                            GetTile(lx, lz).hasRock = false;
+                        }
+                    }
+                }
+            }
+            return remove;
         }),
         m_rocks.end());
 }
 
 void Chunk::GenerateRocks(World* world) {
     m_rocks.clear();
+    for (TerrainTile& t : m_tiles) {
+        t.hasRock = false;
+    }
+
     const int baseX = m_x * m_size;
     const int baseZ = m_z * m_size;
 
-    // Sparse natural rock clusters across terrain (avoiding water, roads, villages, and trees).
-    for (int lz = 0; lz < m_size; lz += 2) {
-        for (int lx = 0; lx < m_size; lx += 2) {
+    auto hash2D = [](int x, int z, uint32_t salt) -> uint32_t {
+        uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u + salt * 2147483647u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return h ^ (h >> 16);
+    };
+
+    auto isTileValidForRock = [&](int lx, int lz) -> bool {
+        if (lx < 0 || lx >= m_size || lz < 0 || lz >= m_size) return false;
+        const TerrainTile& tile = GetTile(lx, lz);
+        if (tile.hasWater || tile.hasVegetation || tile.hasRock || tile.isRoad || tile.isBridge) return false;
+        const int wx = baseX + lx;
+        const int wz = baseZ + lz;
+        if (world) {
+            float flatH = 0.0f;
+            if (world->GetFlattenedHeight(wx + 0.5f, wz + 0.5f, flatH)) return false;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (world->IsRoadTile(wx + dx, wz + dz)) return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    // Low-frequency cluster map so rocks form natural outcrops instead of uniform scatter.
+    auto clusterDensity = [&](int wx, int wz) -> float {
+        const float n1 = std::sin(static_cast<float>(wx) * 0.14f + std::cos(static_cast<float>(wz) * 0.11f) * 1.3f);
+        const float n2 = std::cos(static_cast<float>(wz) * 0.16f - std::sin(static_cast<float>(wx) * 0.12f) * 1.1f);
+        return (n1 * 0.5f + n2 * 0.5f) * 0.5f + 0.5f; // 0..1
+    };
+
+    auto isFlatAt = [&](int lx, int lz) -> bool {
+        if (lx <= 0 || lx >= m_size - 1 || lz <= 0 || lz >= m_size - 1) return false;
+        const float h = GetTile(lx, lz).height;
+        return std::fabs(h - GetTile(lx - 1, lz).height) < 0.01f &&
+               std::fabs(h - GetTile(lx + 1, lz).height) < 0.01f &&
+               std::fabs(h - GetTile(lx, lz - 1).height) < 0.01f &&
+               std::fabs(h - GetTile(lx, lz + 1).height) < 0.01f;
+    };
+
+    auto isFlat2x2 = [&](int lx, int lz) -> bool {
+        if (lx <= 0 || lx >= m_size - 2 || lz <= 0 || lz >= m_size - 2) return false;
+        const float h = GetTile(lx, lz).height;
+        for (int fz = 0; fz < 2; ++fz) {
+            for (int fx = 0; fx < 2; ++fx) {
+                if (!isTileValidForRock(lx + fx, lz + fz)) return false;
+                if (!isFlatAt(lx + fx, lz + fz)) return false;
+                if (std::fabs(GetTile(lx + fx, lz + fz).height - h) >= 0.01f) return false;
+            }
+        }
+        return true;
+    };
+
+    auto placeSmallRock = [&](int lx, int lz, float scale, int variant, uint32_t seedHash, float jitterScale) {
+        TerrainTile& tile = GetTile(lx, lz);
+        tile.hasRock = true;
+
+        const int wx = baseX + lx;
+        const int wz = baseZ + lz;
+        const float jx = ((static_cast<float>(seedHash & 0xFFu) / 255.0f) - 0.5f) * jitterScale * m_tileSize;
+        const float jz = ((static_cast<float>((seedHash >> 8) & 0xFFu) / 255.0f) - 0.5f) * jitterScale * m_tileSize;
+        const float yaw = static_cast<float>((seedHash >> 16) & 0xFFu) / 255.0f * 360.0f;
+
+        RockInstance rock;
+        rock.position = {
+            (static_cast<float>(wx) + 0.5f) * m_tileSize + jx,
+            static_cast<float>(tile.height) - 0.10f * m_tileSize,
+            (static_cast<float>(wz) + 0.5f) * m_tileSize + jz
+        };
+        rock.yawDegrees = yaw;
+        rock.scale = scale;
+        rock.variant = variant;
+        rock.footprint = 1;
+        m_rocks.push_back(rock);
+    };
+
+    auto placeLargeBoulder = [&](int lx, int lz, float scale, int variant, uint32_t seedHash) {
+        const float groundY = static_cast<float>(GetTile(lx, lz).height) - 0.10f * m_tileSize;
+        for (int fz = 0; fz < 2; ++fz) {
+            for (int fx = 0; fx < 2; ++fx) {
+                GetTile(lx + fx, lz + fz).hasRock = true;
+            }
+        }
+
+        const int wx = baseX + lx;
+        const int wz = baseZ + lz;
+        const float yaw = static_cast<float>((seedHash >> 16) & 0xFFu) / 255.0f * 360.0f;
+
+        RockInstance rock;
+        rock.position = {
+            (static_cast<float>(wx) + 1.0f) * m_tileSize,
+            groundY,
+            (static_cast<float>(wz) + 1.0f) * m_tileSize
+        };
+        rock.yawDegrees = yaw;
+        rock.scale = scale;
+        rock.variant = variant;
+        rock.footprint = 2;
+        m_rocks.push_back(rock);
+    };
+
+    // Pass 1: Large 2x2 boulders & monoliths in rocky outcrop zones.
+    for (int lz = 2; lz < m_size - 2; lz += 5) {
+        for (int lx = 2; lx < m_size - 2; lx += 5) {
+            if (!isFlat2x2(lx, lz)) continue;
+
             const int wx = baseX + lx;
             const int wz = baseZ + lz;
-            uint32_t h = static_cast<uint32_t>(wx) * 374761393u + static_cast<uint32_t>(wz) * 668265263u;
-            h = (h ^ (h >> 13)) * 1274126177u;
-            h ^= (h >> 16);
+            const float density = clusterDensity(wx, wz);
+            if (density < 0.55f) continue;
+
+            const uint32_t h = hash2D(wx, wz, 29u);
             const float roll = static_cast<float>(h & 0xFFFFu) / 65535.0f;
-            if (roll > 0.045f) continue;
+            if (roll > 0.30f) continue;
 
-            const TerrainTile& tile = GetTile(lx, lz);
-            if (tile.hasWater || tile.hasVegetation || tile.isRoad || tile.isBridge) continue;
-            if (world) {
-                float flatH = 0.0f;
-                if (world->GetFlattenedHeight(wx + 0.5f, wz + 0.5f, flatH)) continue;
-                if (world->IsRoadTile(wx, wz)) continue;
-            }
+            const int variant = 3 + static_cast<int>((h >> 24) % 3u); // 3, 4, 5
+            const float scale = 0.96f + (static_cast<float>((h >> 16) & 0xFFu) / 255.0f) * 0.22f;
+            placeLargeBoulder(lx, lz, scale, variant, h);
 
-            const float yaw = static_cast<float>((h >> 8) & 0xFFu) / 255.0f * 360.0f;
-            const float scale = 1.0f + (static_cast<float>((h >> 16) & 0xFFu) / 255.0f) * 0.85f;
-            const int variant = static_cast<int>((h >> 24) & 0x3u);
-
-            RockInstance rock;
-            rock.position = {
-                (static_cast<float>(wx) + 0.5f) * m_tileSize,
-                static_cast<float>(tile.height),
-                (static_cast<float>(wz) + 0.5f) * m_tileSize
+            // Scatter 1..2 smaller companion rocks right around the boulder.
+            static constexpr int kRing[12][2] = {
+                {-1, 0}, {-1, 1}, {2, 0}, {2, 1},
+                {0, -1}, {1, -1}, {0, 2}, {1, 2},
+                {-1, -1}, {2, -1}, {-1, 2}, {2, 2}
             };
-            rock.yawDegrees = yaw;
-            rock.scale = scale;
-            rock.variant = variant;
-            m_rocks.push_back(rock);
+            const int companions = 1 + static_cast<int>((h >> 8) & 0x1u);
+            int placed = 0;
+            const int startIdx = static_cast<int>((h >> 4) % 12u);
+            for (int k = 0; k < 12 && placed < companions; ++k) {
+                const int idx = (startIdx + k) % 12;
+                const int nlx = lx + kRing[idx][0];
+                const int nlz = lz + kRing[idx][1];
+                if (!isTileValidForRock(nlx, nlz) || !isFlatAt(nlx, nlz)) continue;
+                const uint32_t ch = hash2D(baseX + nlx, baseZ + nlz, 83u + static_cast<uint32_t>(k));
+                const float cScale = 0.62f + (static_cast<float>((ch >> 16) & 0xFFu) / 255.0f) * 0.35f;
+                const int cVar = static_cast<int>((ch >> 24) % 3u);
+                placeSmallRock(nlx, nlz, cScale, cVar, ch, 0.10f);
+                ++placed;
+            }
+        }
+    }
+
+    // Pass 2: Small/medium 1x1 rock clusters.
+    for (int lz = 1; lz < m_size - 1; lz += 3) {
+        for (int lx = 1; lx < m_size - 1; lx += 3) {
+            if (!isTileValidForRock(lx, lz) || !isFlatAt(lx, lz)) continue;
+
+            const int wx = baseX + lx;
+            const int wz = baseZ + lz;
+            const float density = clusterDensity(wx, wz);
+            const float chance = (density > 0.60f) ? 0.22f : 0.03f;
+
+            const uint32_t h = hash2D(wx, wz, 13u);
+            const float roll = static_cast<float>(h & 0xFFFFu) / 65535.0f;
+            if (roll > chance) continue;
+
+            const float mainScale = 0.92f + (static_cast<float>((h >> 16) & 0xFFu) / 255.0f) * 0.30f;
+            const int mainVar = static_cast<int>((h >> 24) % 3u);
+            placeSmallRock(lx, lz, mainScale, mainVar, h, 0.08f);
+
+            const int companions = 1 + static_cast<int>((h >> 20) & 0x1u);
+            static constexpr int kOffsets[8][2] = {
+                {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1}
+            };
+            int placed = 0;
+            const int startIdx = static_cast<int>((h >> 4) & 0x7u);
+            for (int k = 0; k < 8 && placed < companions; ++k) {
+                const int idx = (startIdx + k) & 7;
+                const int nlx = lx + kOffsets[idx][0];
+                const int nlz = lz + kOffsets[idx][1];
+                if (!isTileValidForRock(nlx, nlz) || !isFlatAt(nlx, nlz)) continue;
+                const uint32_t ch = hash2D(baseX + nlx, baseZ + nlz, 71u + static_cast<uint32_t>(k));
+                const float compScale = 0.55f + (static_cast<float>((ch >> 16) & 0xFFu) / 255.0f) * 0.28f;
+                const int compVar = static_cast<int>((ch >> 24) % 3u);
+                placeSmallRock(nlx, nlz, compScale, compVar, ch, 0.10f);
+                ++placed;
+            }
         }
     }
 }

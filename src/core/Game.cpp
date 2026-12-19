@@ -257,12 +257,6 @@ bool Game::Initialize() {
         m_world->SetForestTreeModels(
             loadForestModel("models/village/props/tree_round.glb"),
             loadForestModel("models/village/props/tree_pine.glb"));
-        m_world->SetRockModels({
-            loadForestModel("models/nature/rock_01.glb"),
-            loadForestModel("models/nature/rock_02.glb"),
-            loadForestModel("models/nature/rock_03.glb"),
-            loadForestModel("models/nature/rock_04.glb")
-        });
 
         if (!m_world->Initialize(worldConfig)) {
 
@@ -398,6 +392,7 @@ void Game::Shutdown() {
     m_chickenSpawnTimer = 4.0f;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
+    m_inForestEncounter = false;
 
     if (m_world) m_world.reset();
 
@@ -472,12 +467,6 @@ void Game::CreateGameSession() {
         m_world->SetForestTreeModels(
             loadForestModel("models/village/props/tree_round.glb"),
             loadForestModel("models/village/props/tree_pine.glb"));
-        m_world->SetRockModels({
-            loadForestModel("models/nature/rock_01.glb"),
-            loadForestModel("models/nature/rock_02.glb"),
-            loadForestModel("models/nature/rock_03.glb"),
-            loadForestModel("models/nature/rock_04.glb")
-        });
 
         m_world->Initialize(worldConfig);
 
@@ -1220,12 +1209,14 @@ void Game::EnterForestEncounter() {
 
     m_player->StopMovement({ 0.0f, 0.0f, 3.8f });
     m_interactionMenu.Close();
+    m_inForestEncounter = true;
     SetState(std::make_unique<ForestEncounterState>(this));
 }
 
 void Game::ExitForestEncounter(bool forwardShortcut) {
     if (m_gameState && m_gameState->GetType() != GameStateType::ForestEncounter) return;
 
+    m_inForestEncounter = false;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 6.0f;
 
@@ -1240,7 +1231,7 @@ void Game::ExitForestEncounter(bool forwardShortcut) {
         auto isSafeExitTile = [&](int tx, int tz) -> bool {
             const float wx = tx + 0.5f;
             const float wz = tz + 0.5f;
-            if (m_world->IsWaterAt(wx, wz) || m_world->IsTreeAt(wx, wz)) return false;
+            if (m_world->IsWaterAt(wx, wz) || m_world->IsTreeAt(wx, wz) || m_world->IsRockAt(wx, wz)) return false;
             for (const Rectangle& r : villageBounds) {
                 if (CheckCollisionPointRec({ wx, wz }, r)) return false;
             }
@@ -1448,6 +1439,7 @@ void Game::ResetGameSession() {
     m_chickenSpawnTimer = 4.0f;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
+    m_inForestEncounter = false;
 
     m_village.reset();
 
@@ -1670,7 +1662,8 @@ void Game::Render() {
     const bool interiorDialogue = stateType == GameStateType::VillageDialogue && m_activeBuilding >= 0;
 
     const bool interiorVisible = stateType == GameStateType::VillageInterior || interiorDialogue;
-    const bool forestVisible = stateType == GameStateType::ForestEncounter;
+    const bool forestVisible = (stateType == GameStateType::ForestEncounter) ||
+                               (stateType == GameStateType::Inventory && m_inForestEncounter);
 
     if (interiorVisible || forestVisible) m_renderer->SetClearColor(BLACK);
 
@@ -1680,7 +1673,7 @@ void Game::Render() {
 
 
 
-    const bool worldVisible = m_gameState &&
+    const bool worldVisible = m_gameState && !forestVisible && !interiorVisible &&
 
         (m_gameState->GetType() == GameStateType::Playing ||
 

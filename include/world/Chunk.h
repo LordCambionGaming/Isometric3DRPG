@@ -16,6 +16,7 @@ struct TerrainTile {
     Color detailColor = GREEN;
     float roughness = 0.5f;
     bool hasVegetation = false;
+    bool hasRock = false;
     bool hasWater = false;
     bool isRoad = false;
     bool isBridge = false;
@@ -37,6 +38,7 @@ struct RockInstance {
     float yawDegrees = 0.0f;
     float scale = 1.0f;
     int variant = 0;
+    int footprint = 1; // 1 = 1x1 tile, 2 = 2x2 tile boulder
 };
 
 class Chunk {
@@ -49,7 +51,7 @@ public:
     void Render();
     void RenderTrees(Model* roundTree, Model* pineTree) const;
     void FilterTrees(const World* world);
-    void RenderRocks(const std::vector<Model*>& rockModels) const;
+    void RenderRocks(const std::vector<Model*>& rockModels, const std::vector<Vector3>& rockOffsets) const;
     void FilterRocks(const World* world);
     void RenderWater();          // NUOVO: pass trasparente (top acqua)
     void Unload();

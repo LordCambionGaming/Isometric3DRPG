@@ -32,6 +32,8 @@ public:
     void SetGlobalShader(Shader shader);
     void SetForestTreeModels(Model* roundTree, Model* pineTree);
     void SetRockModels(const std::vector<Model*>& rockModels);
+    void GenerateProceduralRockModels();
+    void UnloadProceduralRockModels();
     Model* GetForestRoundTreeModel() const { return m_treeRoundModel; }
     Model* GetForestPineTreeModel() const { return m_treePineModel; }
 
@@ -65,6 +67,7 @@ public:
     bool IsChunkLoaded(int chunkX, int chunkZ) const;
     bool IsWaterAt(float worldX, float worldZ) const;
     bool IsTreeAt(float worldX, float worldZ) const;
+    bool IsRockAt(float worldX, float worldZ) const;
     int GetLoadedChunkCount() const { return static_cast<int>(m_chunks.size()); }
 
     // World queries
@@ -142,6 +145,8 @@ private:
     Model* m_treeRoundModel = nullptr;
     Model* m_treePineModel = nullptr;
     std::vector<Model*> m_rockModels;
+    std::vector<Vector3> m_rockOffsets;
+    std::vector<Model> m_ownedRockModels;
 
     // Streaming parameters: generation / render / unload separated for player-centered design
     static constexpr float CHUNK_UPDATE_INTERVAL = 0.5f;

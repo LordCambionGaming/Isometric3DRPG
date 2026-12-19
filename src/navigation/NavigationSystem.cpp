@@ -110,7 +110,7 @@ bool NavigationSystem::IsTileBlocked(int tileX, int tileZ) const
     const float tx = tileX + 0.5f;
     const float tz = tileZ + 0.5f;
 
-    if (m_world->IsWaterAt(tx, tz) || m_world->IsTreeAt(tx, tz)) {
+    if (m_world->IsWaterAt(tx, tz) || m_world->IsTreeAt(tx, tz) || m_world->IsRockAt(tx, tz)) {
         return true;
     }
 

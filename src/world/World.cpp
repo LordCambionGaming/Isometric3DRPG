@@ -21,6 +21,7 @@ World::World()
 }
 
 World::~World() {
+    UnloadProceduralRockModels();
 }
 void World::SetGlobalShader(Shader shader) {
     m_globalShader = shader;
@@ -28,7 +29,11 @@ void World::SetGlobalShader(Shader shader) {
     for (auto& pair : m_chunks) {
         if (pair.second) pair.second->SetShader(shader);
     }
-
+    for (Model& model : m_ownedRockModels) {
+        for (int i = 0; i < model.materialCount; ++i) {
+            model.materials[i].shader = shader;
+        }
+    }
 }
 
 void World::SetForestTreeModels(Model* roundTree, Model* pineTree) {
@@ -38,6 +43,314 @@ void World::SetForestTreeModels(Model* roundTree, Model* pineTree) {
 
 void World::SetRockModels(const std::vector<Model*>& rockModels) {
     m_rockModels = rockModels;
+    m_rockOffsets.clear();
+    m_rockOffsets.reserve(rockModels.size());
+    for (Model* model : rockModels) {
+        if (!model || model->meshCount <= 0) {
+            m_rockOffsets.push_back({ 0.0f, 0.0f, 0.0f });
+            continue;
+        }
+        bool hasVerts = false;
+        Vector3 minV{ 0.0f, 0.0f, 0.0f };
+        Vector3 maxV{ 0.0f, 0.0f, 0.0f };
+        for (int i = 0; i < model->meshCount; ++i) {
+            const Mesh& mesh = model->meshes[i];
+            if (!mesh.vertices || mesh.vertexCount <= 0) continue;
+            for (int v = 0; v < mesh.vertexCount; ++v) {
+                const float x = mesh.vertices[v * 3 + 0];
+                const float y = mesh.vertices[v * 3 + 1];
+                const float z = mesh.vertices[v * 3 + 2];
+                if (!hasVerts) {
+                    minV = maxV = { x, y, z };
+                    hasVerts = true;
+                } else {
+                    if (x < minV.x) minV.x = x;
+                    if (y < minV.y) minV.y = y;
+                    if (z < minV.z) minV.z = z;
+                    if (x > maxV.x) maxV.x = x;
+                    if (y > maxV.y) maxV.y = y;
+                    if (z > maxV.z) maxV.z = z;
+                }
+            }
+        }
+        if (hasVerts) {
+            m_rockOffsets.push_back({
+                -(minV.x + maxV.x) * 0.5f,
+                -minV.y,
+                -(minV.z + maxV.z) * 0.5f
+            });
+        } else {
+            m_rockOffsets.push_back({ 0.0f, 0.0f, 0.0f });
+        }
+    }
+}
+
+void World::UnloadProceduralRockModels() {
+    for (Model& model : m_ownedRockModels) {
+        UnloadModel(model);
+    }
+    m_ownedRockModels.clear();
+    m_rockModels.clear();
+    m_rockOffsets.clear();
+}
+
+void World::GenerateProceduralRockModels() {
+    UnloadProceduralRockModels();
+
+    struct RockPartSpec {
+        Vector3 scale;
+        Vector3 offset;
+        float shearX;
+        float shearZ;
+        float flattenTop;
+        int planes;
+        unsigned int seed;
+        Vector3 baseColor; // 0..1
+        Vector3 topColor;  // 0..1
+        bool subdivide;
+    };
+
+    auto norm3 = [](Vector3 v) -> Vector3 {
+        const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (l < 1e-6f) return { 0.0f, 1.0f, 0.0f };
+        return { v.x / l, v.y / l, v.z / l };
+    };
+
+    auto hashF = [](unsigned int& state) -> float {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state & 0xFFFFu) / 65535.0f;
+    };
+
+    auto buildIcosphere = [&](bool doSubdivide, std::vector<Vector3>& outVerts, std::vector<std::array<int, 3>>& outFaces) {
+        const float t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+        const Vector3 raw[12] = {
+            {-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0},
+            {0, -1, t}, {0, 1, t}, {0, -1, -t}, {0, 1, -t},
+            {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}
+        };
+        outVerts.clear();
+        outVerts.reserve(12);
+        for (const Vector3& v : raw) outVerts.push_back(norm3(v));
+
+        outFaces = {
+            {0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11},
+            {1, 5, 9}, {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+            {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8}, {3, 8, 9},
+            {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}
+        };
+
+        if (!doSubdivide) return;
+
+        std::unordered_map<std::uint64_t, int> midCache;
+        auto getMid = [&](int a, int b) -> int {
+            const int lo = std::min(a, b);
+            const int hi = std::max(a, b);
+            const std::uint64_t key = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint32_t>(hi);
+            auto it = midCache.find(key);
+            if (it != midCache.end()) return it->second;
+            const Vector3& va = outVerts[a];
+            const Vector3& vb = outVerts[b];
+            const Vector3 mid = norm3({ (va.x + vb.x) * 0.5f, (va.y + vb.y) * 0.5f, (va.z + vb.z) * 0.5f });
+            const int idx = static_cast<int>(outVerts.size());
+            outVerts.push_back(mid);
+            midCache[key] = idx;
+            return idx;
+        };
+
+        std::vector<std::array<int, 3>> nextFaces;
+        nextFaces.reserve(outFaces.size() * 4);
+        for (const auto& f : outFaces) {
+            const int ab = getMid(f[0], f[1]);
+            const int bc = getMid(f[1], f[2]);
+            const int ca = getMid(f[2], f[0]);
+            nextFaces.push_back({ f[0], ab, ca });
+            nextFaces.push_back({ f[1], bc, ab });
+            nextFaces.push_back({ f[2], ca, bc });
+            nextFaces.push_back({ ab, bc, ca });
+        }
+        outFaces.swap(nextFaces);
+    };
+
+    auto buildRockModel = [&](const std::vector<RockPartSpec>& parts) -> Model {
+        std::vector<Vector3> pos;
+        std::vector<Vector3> nrm;
+        std::vector<Color> col;
+
+        for (const RockPartSpec& spec : parts) {
+            std::vector<Vector3> verts;
+            std::vector<std::array<int, 3>> faces;
+            buildIcosphere(spec.subdivide, verts, faces);
+
+            unsigned int rng = spec.seed;
+            struct Plane { Vector3 n; float d; };
+            std::vector<Plane> planes;
+            planes.reserve(spec.planes);
+            for (int p = 0; p < spec.planes; ++p) {
+                const Vector3 n = norm3({
+                    hashF(rng) * 2.0f - 1.0f,
+                    hashF(rng) * 1.2f - 0.15f,
+                    hashF(rng) * 2.0f - 1.0f
+                });
+                const float d = 0.62f + hashF(rng) * 0.24f;
+                planes.push_back({ n, d });
+            }
+
+            const float p1 = hashF(rng) * 6.28f;
+            const float p2 = hashF(rng) * 6.28f;
+
+            float minY = 1e9f, maxY = -1e9f;
+            for (Vector3& v : verts) {
+                const float wob = 1.0f + 0.14f * std::sin(v.x * 3.1f + p1) + 0.11f * std::cos(v.z * 2.9f + v.y * 1.7f + p2);
+                float x = v.x * wob;
+                float y = v.y * wob;
+                float z = v.z * wob;
+
+                for (const Plane& pl : planes) {
+                    const float dist = x * pl.n.x + y * pl.n.y + z * pl.n.z;
+                    if (dist > pl.d) {
+                        const float push = (dist - pl.d) * 0.72f;
+                        x -= pl.n.x * push;
+                        y -= pl.n.y * push;
+                        z -= pl.n.z * push;
+                    }
+                }
+
+                x = x * spec.scale.x + y * spec.shearX;
+                z = z * spec.scale.z + y * spec.shearZ;
+                y = y * spec.scale.y;
+
+                if (spec.flattenTop > 0.0f && y > spec.flattenTop) {
+                    y = spec.flattenTop + (y - spec.flattenTop) * 0.25f;
+                }
+
+                v = { x, y, z };
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+
+            const float flatCut = minY + (maxY - minY) * 0.18f;
+            float finalMaxY = 0.0f;
+            for (Vector3& v : verts) {
+                if (v.y < flatCut) v.y = flatCut;
+                v.y -= flatCut;
+                v.x += spec.offset.x;
+                v.z += spec.offset.z;
+                v.y += spec.offset.y;
+                if (v.y > finalMaxY) finalMaxY = v.y;
+            }
+            if (finalMaxY < 0.01f) finalMaxY = 1.0f;
+
+            for (const auto& f : faces) {
+                Vector3 va = verts[f[0]];
+                Vector3 vb = verts[f[1]];
+                Vector3 vc = verts[f[2]];
+                const Vector3 e1 = { vb.x - va.x, vb.y - va.y, vb.z - va.z };
+                const Vector3 e2 = { vc.x - va.x, vc.y - va.y, vc.z - va.z };
+                Vector3 n = norm3({
+                    e1.y * e2.z - e1.z * e2.y,
+                    e1.z * e2.x - e1.x * e2.z,
+                    e1.x * e2.y - e1.y * e2.x
+                });
+                const Vector3 fc = {
+                    (va.x + vb.x + vc.x) / 3.0f - spec.offset.x,
+                    (va.y + vb.y + vc.y) / 3.0f - finalMaxY * 0.35f,
+                    (va.z + vb.z + vc.z) / 3.0f - spec.offset.z
+                };
+                if (n.x * fc.x + n.y * fc.y + n.z * fc.z < 0.0f) {
+                    std::swap(vb, vc);
+                    n = { -n.x, -n.y, -n.z };
+                }
+
+                const float up = std::max(0.0f, std::min(1.0f, (n.y - 0.15f) / 0.75f));
+                const float hf = std::max(0.0f, std::min(1.0f, ((va.y + vb.y + vc.y) / 3.0f) / finalMaxY));
+                const float ao = 0.74f + 0.26f * hf;
+                const float jit = (hashF(rng) - 0.5f) * 0.045f;
+
+                auto toByte = [](float c) -> unsigned char {
+                    return static_cast<unsigned char>(std::max(0.0f, std::min(1.0f, c)) * 255.0f);
+                };
+                const Color faceCol{
+                    toByte((spec.baseColor.x * (1.0f - up) + spec.topColor.x * up) * ao + jit),
+                    toByte((spec.baseColor.y * (1.0f - up) + spec.topColor.y * up) * ao + jit),
+                    toByte((spec.baseColor.z * (1.0f - up) + spec.topColor.z * up) * ao + jit),
+                    255
+                };
+
+                pos.push_back(va); pos.push_back(vb); pos.push_back(vc);
+                nrm.push_back(n);  nrm.push_back(n);  nrm.push_back(n);
+                col.push_back(faceCol); col.push_back(faceCol); col.push_back(faceCol);
+            }
+        }
+
+        const int vertCount = static_cast<int>(pos.size());
+        Mesh mesh{};
+        mesh.vertexCount = vertCount;
+        mesh.triangleCount = vertCount / 3;
+        mesh.vertices = static_cast<float*>(MemAlloc(vertCount * 3 * sizeof(float)));
+        mesh.normals = static_cast<float*>(MemAlloc(vertCount * 3 * sizeof(float)));
+        mesh.colors = static_cast<unsigned char*>(MemAlloc(vertCount * 4 * sizeof(unsigned char)));
+        mesh.texcoords = static_cast<float*>(MemAlloc(vertCount * 2 * sizeof(float)));
+
+        for (int i = 0; i < vertCount; ++i) {
+            mesh.vertices[i * 3 + 0] = pos[i].x;
+            mesh.vertices[i * 3 + 1] = pos[i].y;
+            mesh.vertices[i * 3 + 2] = pos[i].z;
+            mesh.normals[i * 3 + 0] = nrm[i].x;
+            mesh.normals[i * 3 + 1] = nrm[i].y;
+            mesh.normals[i * 3 + 2] = nrm[i].z;
+            mesh.colors[i * 4 + 0] = col[i].r;
+            mesh.colors[i * 4 + 1] = col[i].g;
+            mesh.colors[i * 4 + 2] = col[i].b;
+            mesh.colors[i * 4 + 3] = col[i].a;
+            mesh.texcoords[i * 2 + 0] = 0.0f;
+            mesh.texcoords[i * 2 + 1] = 0.0f;
+        }
+
+        UploadMesh(&mesh, false);
+        Model model = LoadModelFromMesh(mesh);
+        if (m_hasGlobalShader && model.materialCount > 0) {
+            model.materials[0].shader = m_globalShader;
+        }
+        return model;
+    };
+
+    // Variants 0..2: 1x1 tile small/medium rocks
+    // Variants 3..5: 2x2 tile LARGE boulders / monoliths / formations
+    const std::vector<std::vector<RockPartSpec>> variants = {
+        // 0: Medium limestone boulder (1x1)
+        { { {0.38f, 0.32f, 0.35f}, {0.0f, 0.0f, 0.0f}, 0.04f, -0.02f, 0.22f, 7, 101u, {0.42f, 0.40f, 0.38f}, {0.64f, 0.62f, 0.57f}, true } },
+        // 1: Tall angled slate rock (1x1)
+        { { {0.29f, 0.46f, 0.27f}, {0.0f, 0.0f, 0.0f}, 0.07f, 0.04f, 0.0f, 8, 202u, {0.36f, 0.39f, 0.42f}, {0.58f, 0.61f, 0.63f}, true } },
+        // 2: Mossy flat layered slab (1x1)
+        { { {0.42f, 0.20f, 0.34f}, {0.0f, 0.0f, 0.0f}, -0.03f, 0.02f, 0.14f, 6, 303u, {0.41f, 0.39f, 0.35f}, {0.55f, 0.60f, 0.48f}, true } },
+        // 3: Massive wide granite boulder (2x2)
+        {
+            { {0.82f, 0.68f, 0.76f}, {-0.05f, 0.0f, 0.02f}, 0.08f, -0.05f, 0.48f, 9, 404u, {0.38f, 0.37f, 0.36f}, {0.60f, 0.59f, 0.55f}, true },
+            { {0.42f, 0.34f, 0.40f}, {0.44f, 0.0f, 0.32f}, -0.05f, 0.04f, 0.24f, 6, 409u, {0.35f, 0.35f, 0.34f}, {0.52f, 0.55f, 0.46f}, true }
+        },
+        // 4: Towering jagged monolith crag (2x2)
+        {
+            { {0.64f, 1.12f, 0.58f}, {-0.08f, 0.0f, -0.04f}, 0.14f, 0.08f, 0.0f, 10, 505u, {0.34f, 0.36f, 0.39f}, {0.58f, 0.60f, 0.62f}, true },
+            { {0.48f, 0.56f, 0.44f}, {0.36f, 0.0f, 0.28f}, -0.08f, 0.05f, 0.35f, 7, 509u, {0.37f, 0.38f, 0.40f}, {0.55f, 0.57f, 0.54f}, true }
+        },
+        // 5: Broad twin-peak boulder outcrop (2x2)
+        {
+            { {0.72f, 0.78f, 0.64f}, {-0.22f, 0.0f, -0.14f}, 0.06f, 0.04f, 0.56f, 8, 606u, {0.40f, 0.38f, 0.34f}, {0.56f, 0.59f, 0.47f}, true },
+            { {0.58f, 0.52f, 0.54f}, {0.26f, 0.0f, 0.20f}, -0.06f, -0.04f, 0.36f, 7, 611u, {0.37f, 0.36f, 0.33f}, {0.59f, 0.57f, 0.51f}, true }
+        }
+    };
+
+    m_ownedRockModels.reserve(variants.size());
+    for (const auto& specList : variants) {
+        m_ownedRockModels.push_back(buildRockModel(specList));
+    }
+
+    std::vector<Model*> ptrs;
+    ptrs.reserve(m_ownedRockModels.size());
+    for (Model& m : m_ownedRockModels) {
+        ptrs.push_back(&m);
+    }
+    SetRockModels(ptrs);
 }
 
 bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
@@ -48,6 +361,7 @@ bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
         m_lastUpdateTime = 0.0f;
         m_chunkLoadTimer = 0.0f;
         m_biomeManager.Initialize(m_config.seed);
+        GenerateProceduralRockModels();
         m_initialized = true;
         TraceLog(LOG_INFO, "World initialized with seed: %u", m_config.seed);
         return true;
@@ -95,7 +409,7 @@ void World::Render(bool withWater) {
             chunk->RenderTrees(m_treeRoundModel, m_treePineModel);
         }
         if (!m_rockModels.empty()) {
-            chunk->RenderRocks(m_rockModels);
+            chunk->RenderRocks(m_rockModels, m_rockOffsets);
         }
     }
 
@@ -812,6 +1126,15 @@ bool World::IsTreeAt(float worldX, float worldZ) const {
     Chunk* chunk = const_cast<World*>(this)->GetChunk(chunkX, chunkZ);
     if (chunk && chunk->IsGenerated()) {
         return chunk->GetTile(localX, localZ).hasVegetation;
+    }
+    return false;
+}
+bool World::IsRockAt(float worldX, float worldZ) const {
+    int chunkX, chunkZ, localX, localZ;
+    WorldToChunk(worldX, worldZ, chunkX, chunkZ, localX, localZ);
+    Chunk* chunk = const_cast<World*>(this)->GetChunk(chunkX, chunkZ);
+    if (chunk && chunk->IsGenerated()) {
+        return chunk->GetTile(localX, localZ).hasRock;
     }
     return false;
 }

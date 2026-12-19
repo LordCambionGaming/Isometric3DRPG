@@ -50,6 +50,7 @@ public:
     void ExitVillageBuilding();
     void EnterForestEncounter();
     void ExitForestEncounter(bool forwardShortcut);
+    bool IsInForestEncounter() const { return m_inForestEncounter; }
     std::vector<std::unique_ptr<Mob>>& GetForestEncounterMobs() { return m_forestMobs; }
     void Run();
     void Shutdown();
@@ -134,6 +135,7 @@ private:
     int m_pendingBuildingIndex = -1;
     float m_doorTransitionTimer = 0.0f;
     float m_forestEncounterCooldown = 0.0f;
+    bool m_inForestEncounter = false;
     Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
     std::vector<std::unique_ptr<Mob>> m_forestMobs;
     std::vector<std::unique_ptr<Chicken>> m_wildChickens;

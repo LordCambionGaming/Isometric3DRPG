@@ -1,6 +1,7 @@
 #include "states/InventoryState.h"
 #include "states/PlayingState.h"
 #include "states/VillageInteriorState.h"
+#include "states/ForestEncounterState.h"
 #include "core/Game.h"
 #include "core/KeyBindings.h"
 #include "core/Localization.h"
@@ -53,6 +54,9 @@ void InventoryState::HandleInput() {
         if (m_game->GetActiveBuilding() >= 0) {
             m_game->SetupPlayerVisuals();
             m_game->SetState(std::make_unique<VillageInteriorState>(m_game, m_game->GetActiveBuilding()));
+        } else if (m_game->IsInForestEncounter()) {
+            m_game->SetupPlayerVisuals();
+            m_game->SetState(std::make_unique<ForestEncounterState>(m_game));
         } else {
             m_game->SetupPlayerVisuals();
             m_game->SetState(std::make_unique<PlayingState>(m_game));
