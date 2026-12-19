@@ -36,6 +36,10 @@ void World::SetForestTreeModels(Model* roundTree, Model* pineTree) {
     m_treePineModel = pineTree;
 }
 
+void World::SetRockModels(const std::vector<Model*>& rockModels) {
+    m_rockModels = rockModels;
+}
+
 bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
     try {
         m_config = config;
@@ -89,6 +93,9 @@ void World::Render(bool withWater) {
         chunk->Render();
         if (m_treeRoundModel || m_treePineModel) {
             chunk->RenderTrees(m_treeRoundModel, m_treePineModel);
+        }
+        if (!m_rockModels.empty()) {
+            chunk->RenderRocks(m_rockModels);
         }
     }
 
@@ -271,6 +278,7 @@ void World::ForceDryArea(float centerX, float centerZ, float radius) {
         }
         if (dirty) {
             chunk->FilterTrees(this);
+            chunk->FilterRocks(this);
             chunk->BuildMesh();
         }
     }
@@ -724,6 +732,7 @@ void World::BuildRoadEdge(int idxA, int idxB) {
         }
         if (dirty) {
             chunk->FilterTrees(this);
+            chunk->FilterRocks(this);
             chunk->BuildMesh();
         }
     }

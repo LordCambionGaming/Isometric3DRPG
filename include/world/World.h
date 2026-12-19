@@ -31,6 +31,7 @@ public:
 
     void SetGlobalShader(Shader shader);
     void SetForestTreeModels(Model* roundTree, Model* pineTree);
+    void SetRockModels(const std::vector<Model*>& rockModels);
     Model* GetForestRoundTreeModel() const { return m_treeRoundModel; }
     Model* GetForestPineTreeModel() const { return m_treePineModel; }
 
@@ -140,6 +141,7 @@ private:
     bool m_hasGlobalShader = false;
     Model* m_treeRoundModel = nullptr;
     Model* m_treePineModel = nullptr;
+    std::vector<Model*> m_rockModels;
 
     // Streaming parameters: generation / render / unload separated for player-centered design
     static constexpr float CHUNK_UPDATE_INTERVAL = 0.5f;

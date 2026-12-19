@@ -28,6 +28,7 @@ void Chunk::Generate(const TerrainGenerator& terrainGenerator, World* world) {
     if (m_generated) return;
     GenerateTerrain(terrainGenerator, world);
     GenerateForestTrees(terrainGenerator, world);
+    GenerateRocks(world);
     GenerateColors();
     m_generated = true;
 }
@@ -106,6 +107,79 @@ void Chunk::RenderTrees(Model* roundTree, Model* pineTree) const {
     }
 }
 
+void Chunk::RenderRocks(const std::vector<Model*>& rockModels) const {
+    if (rockModels.empty() || m_rocks.empty()) return;
+    for (const RockInstance& rock : m_rocks) {
+        const std::size_t idx = static_cast<std::size_t>(rock.variant) % rockModels.size();
+        Model* model = rockModels[idx];
+        if (!model || model->meshCount <= 0) continue;
+        const Matrix matScale = MatrixScale(rock.scale, rock.scale, rock.scale);
+        const Matrix matRot = MatrixRotateY(rock.yawDegrees * DEG2RAD);
+        const Matrix matTrans = MatrixTranslate(rock.position.x, rock.position.y, rock.position.z);
+        const Matrix worldMat = MatrixMultiply(MatrixMultiply(matScale, matRot), matTrans);
+        for (int i = 0; i < model->meshCount; ++i) {
+            const int matIdx = model->meshMaterial[i];
+            DrawMesh(model->meshes[i], model->materials[matIdx], worldMat);
+        }
+    }
+}
+
+void Chunk::FilterRocks(const World* world) {
+    if (!world || m_rocks.empty()) return;
+    m_rocks.erase(
+        std::remove_if(m_rocks.begin(), m_rocks.end(), [&](const RockInstance& rock) {
+            const int tx = static_cast<int>(std::floor(rock.position.x / m_tileSize));
+            const int tz = static_cast<int>(std::floor(rock.position.z / m_tileSize));
+            float flatH = 0.0f;
+            if (world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH)) return true;
+            if (world->IsRoadTile(tx, tz)) return true;
+            return false;
+        }),
+        m_rocks.end());
+}
+
+void Chunk::GenerateRocks(World* world) {
+    m_rocks.clear();
+    const int baseX = m_x * m_size;
+    const int baseZ = m_z * m_size;
+
+    // Sparse natural rock clusters across terrain (avoiding water, roads, villages, and trees).
+    for (int lz = 0; lz < m_size; lz += 2) {
+        for (int lx = 0; lx < m_size; lx += 2) {
+            const int wx = baseX + lx;
+            const int wz = baseZ + lz;
+            uint32_t h = static_cast<uint32_t>(wx) * 374761393u + static_cast<uint32_t>(wz) * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= (h >> 16);
+            const float roll = static_cast<float>(h & 0xFFFFu) / 65535.0f;
+            if (roll > 0.045f) continue;
+
+            const TerrainTile& tile = GetTile(lx, lz);
+            if (tile.hasWater || tile.hasVegetation || tile.isRoad || tile.isBridge) continue;
+            if (world) {
+                float flatH = 0.0f;
+                if (world->GetFlattenedHeight(wx + 0.5f, wz + 0.5f, flatH)) continue;
+                if (world->IsRoadTile(wx, wz)) continue;
+            }
+
+            const float yaw = static_cast<float>((h >> 8) & 0xFFu) / 255.0f * 360.0f;
+            const float scale = 1.0f + (static_cast<float>((h >> 16) & 0xFFu) / 255.0f) * 0.85f;
+            const int variant = static_cast<int>((h >> 24) & 0x3u);
+
+            RockInstance rock;
+            rock.position = {
+                (static_cast<float>(wx) + 0.5f) * m_tileSize,
+                static_cast<float>(tile.height),
+                (static_cast<float>(wz) + 0.5f) * m_tileSize
+            };
+            rock.yawDegrees = yaw;
+            rock.scale = scale;
+            rock.variant = variant;
+            m_rocks.push_back(rock);
+        }
+    }
+}
+
 void Chunk::FilterTrees(const World* world) {
     if (!world || m_trees.empty()) return;
     m_trees.erase(
@@ -152,6 +226,7 @@ void Chunk::Unload() {
     if (m_hasMesh)      { UnloadModel(m_model);      m_hasMesh = false; }
     if (m_hasWaterMesh) { UnloadModel(m_waterModel); m_hasWaterMesh = false; }
     m_trees.clear(); m_trees.shrink_to_fit();
+    m_rocks.clear(); m_rocks.shrink_to_fit();
     m_gridLines.clear(); m_gridLines.shrink_to_fit();
     m_generated = false;
 }

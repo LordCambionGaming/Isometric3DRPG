@@ -29,6 +29,18 @@ public:
     bool IsAttackable() const { return m_type != MobType::Pacific && IsAlive(); }
     void SetHovered(bool hovered) { m_hovered = hovered; }
 
+    // Timer di despawn quando il player si allontana dal mob.
+    bool UpdateDespawnTimer(float dt, bool isFar, float despawnDelaySec) {
+        if (isFar) {
+            m_despawnTimer += dt;
+            return m_despawnTimer >= despawnDelaySec;
+        }
+        m_despawnTimer = 0.0f;
+        return false;
+    }
+    void ResetDespawnTimer() { m_despawnTimer = 0.0f; }
+    float GetDespawnTimer() const { return m_despawnTimer; }
+
     virtual void TakeDamage(int damage) {
         m_currentHP = std::max(0, m_currentHP - damage);
     }
@@ -50,6 +62,7 @@ protected:
     int m_armorClass;
     Color m_color;
     bool m_hovered = false;
+    float m_despawnTimer = 0.0f;
     core::ItemId m_weaponId = core::kNoItem;
 };
 

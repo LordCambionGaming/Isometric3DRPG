@@ -257,6 +257,12 @@ bool Game::Initialize() {
         m_world->SetForestTreeModels(
             loadForestModel("models/village/props/tree_round.glb"),
             loadForestModel("models/village/props/tree_pine.glb"));
+        m_world->SetRockModels({
+            loadForestModel("models/nature/rock_01.glb"),
+            loadForestModel("models/nature/rock_02.glb"),
+            loadForestModel("models/nature/rock_03.glb"),
+            loadForestModel("models/nature/rock_04.glb")
+        });
 
         if (!m_world->Initialize(worldConfig)) {
 
@@ -466,6 +472,12 @@ void Game::CreateGameSession() {
         m_world->SetForestTreeModels(
             loadForestModel("models/village/props/tree_round.glb"),
             loadForestModel("models/village/props/tree_pine.glb"));
+        m_world->SetRockModels({
+            loadForestModel("models/nature/rock_01.glb"),
+            loadForestModel("models/nature/rock_02.glb"),
+            loadForestModel("models/nature/rock_03.glb"),
+            loadForestModel("models/nature/rock_04.glb")
+        });
 
         m_world->Initialize(worldConfig);
 
@@ -1291,13 +1303,36 @@ std::unique_ptr<Chicken> Game::CreateChicken(Vector3 pos, float facingDeg) {
     return chicken;
 }
 
+std::size_t Game::CountAliveAnimals() const {
+    std::size_t count = 0;
+    if (m_testMob && m_testMob->IsAlive() && m_testMob->GetType() == MobType::Animal) {
+        ++count;
+    }
+    for (const auto& c : m_wildChickens) {
+        if (c && c->IsAlive()) ++count;
+    }
+    return count;
+}
+
+std::size_t Game::CountAliveEnemies() const {
+    std::size_t count = 0;
+    if (m_testMob && m_testMob->IsAlive() && m_testMob->GetType() == MobType::Enemy) {
+        ++count;
+    }
+    for (const auto& m : m_forestMobs) {
+        if (m && m->IsAlive() && m->GetType() == MobType::Enemy) ++count;
+    }
+    return count;
+}
+
 void Game::UpdateWildChickenSpawner(float dt) {
     if (!m_world || !m_player || !m_chickenModel) return;
 
     const Vector3 playerPos = m_player->GetPosition();
-    constexpr float kDespawnDistSq = 48.0f * 48.0f;
+    const float despawnStartSq = kMobDespawnStartRadius * kMobDespawnStartRadius;
+    const float hardDespawnSq = kMobHardDespawnRadius * kMobHardDespawnRadius;
 
-    // Rimuove polli morti o troppo lontani dal giocatore (stile passive-mob di Minecraft).
+    // Rimuove polli morti, troppo lontani (hard despawn) o rimasti lontani oltre il timer di despawn.
     m_wildChickens.erase(
         std::remove_if(m_wildChickens.begin(), m_wildChickens.end(),
             [&](const std::unique_ptr<Chicken>& c) {
@@ -1305,7 +1340,9 @@ void Game::UpdateWildChickenSpawner(float dt) {
                 const Vector3 cp = c->GetPosition();
                 const float dx = cp.x - playerPos.x;
                 const float dz = cp.z - playerPos.z;
-                return (dx * dx + dz * dz) > kDespawnDistSq;
+                const float distSq = dx * dx + dz * dz;
+                if (distSq > hardDespawnSq) return true;
+                return c->UpdateDespawnTimer(dt, distSq > despawnStartSq, kMobDespawnDelaySec);
             }),
         m_wildChickens.end());
 
@@ -1322,8 +1359,8 @@ void Game::UpdateWildChickenSpawner(float dt) {
     const bool isDaytime = (timeOfDay >= 0.25f && timeOfDay <= 0.75f);
     if (!isDaytime) return;
 
-    constexpr std::size_t kMaxWildChickens = 6;
-    if (m_wildChickens.size() >= kMaxWildChickens) return;
+    // Mob cap separato per gli animali.
+    if (CountAliveAnimals() >= kAnimalMobCap) return;
 
     m_chickenSpawnTimer -= dt;
     if (m_chickenSpawnTimer > 0.0f) return;
@@ -1377,7 +1414,7 @@ void Game::UpdateWildChickenSpawner(float dt) {
 
     // Genera un piccolo gruppo (1-2 polli), stile spawn a branchi di Minecraft.
     const int packSize = (rand01() < 0.55f) ? 2 : 1;
-    for (int i = 0; i < packSize && m_wildChickens.size() < kMaxWildChickens; ++i) {
+    for (int i = 0; i < packSize && CountAliveAnimals() < kAnimalMobCap; ++i) {
         int tx = anchorX;
         int tz = anchorZ;
         if (i > 0) {

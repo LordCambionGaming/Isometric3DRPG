@@ -32,6 +32,13 @@ struct ForestTreeInstance {
     Color leafColor{56, 130, 48, 255};
 };
 
+struct RockInstance {
+    Vector3 position{};
+    float yawDegrees = 0.0f;
+    float scale = 1.0f;
+    int variant = 0;
+};
+
 class Chunk {
 public:
     Chunk(int x, int z, int size, float tileSize);
@@ -42,6 +49,8 @@ public:
     void Render();
     void RenderTrees(Model* roundTree, Model* pineTree) const;
     void FilterTrees(const World* world);
+    void RenderRocks(const std::vector<Model*>& rockModels) const;
+    void FilterRocks(const World* world);
     void RenderWater();          // NUOVO: pass trasparente (top acqua)
     void Unload();
 
@@ -64,6 +73,7 @@ public:
 private:
     void GenerateTerrain(const TerrainGenerator& terrainGenerator, World* world = nullptr);
     void GenerateForestTrees(const TerrainGenerator& terrainGenerator, World* world);
+    void GenerateRocks(World* world);
     void GenerateColors();
     void CreateTerrainMesh();
     void CreateWaterMesh();      // NUOVO
@@ -92,6 +102,7 @@ private:
     World* m_world = nullptr;
     std::vector<TerrainTile> m_tiles;
     std::vector<ForestTreeInstance> m_trees;
+    std::vector<RockInstance> m_rocks;
     std::vector<Vector3> m_gridLines;
 
     Mesh m_mesh{};

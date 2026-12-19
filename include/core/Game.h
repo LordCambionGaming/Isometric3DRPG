@@ -142,6 +142,14 @@ private:
 
     std::unique_ptr<Chicken> CreateChicken(Vector3 pos, float facingDeg);
     void UpdateWildChickenSpawner(float dt);
+    std::size_t CountAliveAnimals() const;
+    std::size_t CountAliveEnemies() const;
+
+    static constexpr std::size_t kAnimalMobCap = 6;
+    static constexpr std::size_t kEnemyMobCap = 8;
+    static constexpr float kMobDespawnStartRadius = 28.0f;
+    static constexpr float kMobDespawnDelaySec = 15.0f;
+    static constexpr float kMobHardDespawnRadius = 56.0f;
 
     ui::InteractionMenu m_interactionMenu;
 
