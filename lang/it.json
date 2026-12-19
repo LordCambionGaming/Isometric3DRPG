@@ -198,5 +198,20 @@
   "item.medieval_boots": "Stivali di Cuoio",
   "interaction.door": "Porta",
   "interaction.open": "Apri",
-  "inventory.take_all": "Prendi Tutto"
+  "inventory.take_all": "Prendi Tutto",
+  "inventory.gold": "Oro",
+  "inventory.chest": "Cassa",
+  "inventory.gold_coins": "Monete Oro",
+  "inventory.close_hint": "[ESC] Chiudi",
+  "inventory.damage": "Danni",
+  "inventory.quantity": "Quantità",
+  "inventory.one_hand": "Una mano",
+  "inventory.two_hand": "Due mani",
+  "inventory.bow": "Arco",
+  "inventory.unarmed": "Pugni",
+  "inventory.cat_weapon": "Arma",
+  "inventory.cat_armor": "Armatura",
+  "inventory.cat_consumable": "Consumabile",
+  "inventory.cat_misc": "Varie",
+  "inventory.footer_hint": "[I / ESC] Chiudi   •   Trascina per equipaggiare   •   Rotella per scorrere"
 }

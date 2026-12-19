@@ -322,7 +322,7 @@ void ItemVisuals::DrawIcon(core::ItemId id, Rectangle dest, Color tint) {
 // ---------------------------------------------------------------------------------------------------
 // In mano
 
-void ItemVisuals::DrawInHand(core::ItemId id, const Matrix& handToWorld, float clipPhase) {
+void ItemVisuals::DrawInHand(core::ItemId id, const Matrix& handToWorld, float clipPhase, const Shader* overrideShader) {
     Entry* e = Resolve(id);
     if (!e || !e->model) return;
 
@@ -337,7 +337,23 @@ void ItemVisuals::DrawInHand(core::ItemId id, const Matrix& handToWorld, float c
             e->appliedFrame = frame;
         }
     }
+
+    std::vector<Shader> saved;
+    if (overrideShader) {
+        saved.resize(static_cast<size_t>(e->model->materialCount));
+        for (int i = 0; i < e->model->materialCount; ++i) {
+            saved[static_cast<size_t>(i)] = e->model->materials[i].shader;
+            e->model->materials[i].shader = *overrideShader;
+        }
+    }
+
     e->model->transform = MatrixMultiply(e->handLocal, handToWorld);
     DrawModel(*e->model, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, WHITE);
     e->model->transform = MatrixIdentity();
+
+    if (overrideShader) {
+        for (int i = 0; i < e->model->materialCount; ++i) {
+            e->model->materials[i].shader = saved[static_cast<size_t>(i)];
+        }
+    }
 }

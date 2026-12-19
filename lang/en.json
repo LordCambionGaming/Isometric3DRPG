@@ -198,5 +198,20 @@
   "item.medieval_boots": "Leather Boots",
   "interaction.door": "Door",
   "interaction.open": "Open",
-  "inventory.take_all": "Take All"
+  "inventory.take_all": "Take All",
+  "inventory.gold": "Gold",
+  "inventory.chest": "Chest",
+  "inventory.gold_coins": "Gold Coins",
+  "inventory.close_hint": "[ESC] Close",
+  "inventory.damage": "Damage",
+  "inventory.quantity": "Quantity",
+  "inventory.one_hand": "One-handed",
+  "inventory.two_hand": "Two-handed",
+  "inventory.bow": "Bow",
+  "inventory.unarmed": "Unarmed",
+  "inventory.cat_weapon": "Weapon",
+  "inventory.cat_armor": "Armor",
+  "inventory.cat_consumable": "Consumable",
+  "inventory.cat_misc": "Misc",
+  "inventory.footer_hint": "[I / ESC] Close   •   Drag to equip   •   Scroll to browse"
 }

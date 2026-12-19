@@ -868,6 +868,60 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
     for (const ArrowProjectile& arrow : m_arrowProjectiles) arrow.Render(m_itemVisuals);
 }
 
+void Player::RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* overrideShader) const {
+    if (!m_model) return;
+    const float scale = (kVisualHeightMeters * m_tileSize) / (m_modelBounds.max.y - m_modelBounds.min.y);
+
+    auto swapShaders = [&](Model* model, std::vector<Shader>& saved) {
+        if (!model || !overrideShader) return;
+        saved.resize(static_cast<size_t>(model->materialCount));
+        for (int i = 0; i < model->materialCount; ++i) {
+            saved[static_cast<size_t>(i)] = model->materials[i].shader;
+            model->materials[i].shader = *overrideShader;
+        }
+    };
+    auto restoreShaders = [&](Model* model, const std::vector<Shader>& saved) {
+        if (!model || !overrideShader) return;
+        for (int i = 0; i < model->materialCount && i < static_cast<int>(saved.size()); ++i) {
+            model->materials[i].shader = saved[static_cast<size_t>(i)];
+        }
+    };
+
+    std::vector<Shader> savedBody, savedHair;
+    std::vector<std::vector<Shader>> savedEquip(m_equipmentModels.size());
+    swapShaders(m_model, savedBody);
+    swapShaders(m_hairModel, savedHair);
+    for (size_t i = 0; i < m_equipmentModels.size(); ++i) {
+        swapShaders(m_equipmentModels[i], savedEquip[i]);
+    }
+
+    DrawModelEx(*m_model, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
+                Vector3{ scale, scale, scale }, WHITE);
+    if (m_hairModel) {
+        rlDisableBackfaceCulling();
+        DrawModelEx(*m_hairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
+                    Vector3{ scale, scale, scale }, WHITE);
+        rlEnableBackfaceCulling();
+    }
+    for (Model* equipModel : m_equipmentModels) {
+        if (equipModel) {
+            DrawModelEx(*equipModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
+                        Vector3{ scale, scale, scale }, WHITE);
+        }
+    }
+
+    const float savedYaw = m_visualYaw;
+    const_cast<Player*>(this)->m_visualYaw = yawDegrees * DEG2RAD;
+    RenderHeldItems(drawPos, scale);
+    const_cast<Player*>(this)->m_visualYaw = savedYaw;
+
+    for (size_t i = 0; i < m_equipmentModels.size(); ++i) {
+        restoreShaders(m_equipmentModels[i], savedEquip[i]);
+    }
+    restoreShaders(m_hairModel, savedHair);
+    restoreShaders(m_model, savedBody);
+}
+
 void Player::Render() const {
     Vector3 p = m_position; // UNICA fonte autorevole
 

@@ -20,6 +20,7 @@ public:
 private:
     void Render3DPreview(Rectangle bounds);
     void DrawSlot(Rectangle rect, core::ItemId id, int count, bool isHovered, const char* label = nullptr, bool isInvalidDrop = false);
+    void DrawTooltip(Vector2 mousePos, core::ItemId id, int count) const;
     
     enum DragSource {
         DRAG_NONE,
@@ -36,7 +37,12 @@ private:
 
     InteriorChest* m_containerChest = nullptr;
 
-    RenderTexture2D m_previewTexture;
+    RenderTexture2D m_previewTexture{};
+    Shader m_previewShader{};
+    bool m_previewShaderOk = false;
+    Shader m_outlineShader{};
+    bool m_outlineShaderOk = false;
+    float m_previewYaw = 15.0f;
     
     // Drag and drop state
     bool m_isDragging;
@@ -51,6 +57,6 @@ private:
     // UI Layout constants
     static constexpr int GRID_COLS = 5;
     static constexpr int GRID_ROWS = 6;
-    static constexpr float SLOT_SIZE = 48.0f;
-    static constexpr float SLOT_PADDING = 4.0f;
+    static constexpr float SLOT_SIZE = 54.0f;
+    static constexpr float SLOT_PADDING = 6.0f;
 };

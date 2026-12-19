@@ -22,6 +22,7 @@ public:
     Player();
     void Update(float deltaTime);
     void Render() const;
+    void RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* overrideShader = nullptr) const;
     Vector3 GetPosition() const { return m_position; }
     int GetChunkX() const;
     int GetChunkZ() const;
@@ -185,7 +186,7 @@ private:
     float ModelScale() const;
 
     // Draws equipment.rightHand / leftHand on the hand bones of the pose currently on the model.
-    void RenderHeldItems(const Vector3& drawPos, float scale) const;
+    void RenderHeldItems(const Vector3& drawPos, float scale, const Shader* overrideShader = nullptr) const;
     // Hand space -> world matrix of a hand bone (current pose + the same transform DrawModelEx applies).
     bool HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& out) const;
 };

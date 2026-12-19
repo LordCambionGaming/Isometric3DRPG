@@ -42,7 +42,7 @@ public:
     // Disegna l'oggetto in 3D. handToWorld porta lo spazio dell'osso della mano nel mondo.
     // clipPhase: 0..1 = fase della clip dell'oggetto (arco: stessa fase della clip Bow del giocatore),
     //            < 0 = posa di riposo (frame 0).
-    void DrawInHand(core::ItemId id, const Matrix& handToWorld, float clipPhase = -1.0f);
+    void DrawInHand(core::ItemId id, const Matrix& handToWorld, float clipPhase = -1.0f, const Shader* overrideShader = nullptr);
 
     // true per gli oggetti che si tengono sempre nella mano sinistra (archi).
     static bool UsesLeftHand(core::ItemId id);
