@@ -2,6 +2,9 @@
 
 #include "core/Character.h"
 #include "core/QuestLog.h"
+#include "world/WorldSeed.h"
+#include <cstdint>
+#include <string>
 #include <raylib.h>
 
 namespace core {
@@ -15,6 +18,10 @@ struct SaveGameData {
     int testMobCurrentHP = 0;
     int testMobMaxHP = 0;
     float timeOfDay = 0.3f;
+    // Il seed del mondo: il testo scritto dal giocatore e il suo numero.
+    // I vecchi salvataggi non ce l'hanno e ripartono dal mondo storico.
+    std::string worldSeedText = std::to_string(worldseed::kLegacySeed);
+    std::uint32_t worldSeedValue = worldseed::kLegacySeed;
 };
 
 class SaveGame {

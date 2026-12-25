@@ -7,13 +7,14 @@
 #include <unordered_set>
 #include <cstdint>
 #include "world/BiomeManager.h"
+#include "world/WorldSeed.h"
 #include <cmath>
 class Chunk;
 class TerrainGenerator;
 class BiomeManager;
 
 struct WorldConfig {
-    unsigned int seed = 12345;
+    unsigned int seed = worldseed::kLegacySeed;
     int chunkSize = 16;
     float tileSize = 1.0f;
     int renderDistance = 5;
@@ -82,15 +83,18 @@ public:
 
     const WorldConfig& GetConfig() const { return m_config; }
 
-    static float VillageHash(float x, float z) {
-    // rumore veloce pseudo-random
-    float n = sinf(x * 12.9898f + z * 78.233f) * 43758.5453f;
+    // salt: 0 per il mondo storico (identico a prima), altrimenti il
+    // sotto-seed dei villaggi, cosi' anche questo rumore segue il seed.
+    static float VillageHash(float x, float z, unsigned int salt = 0) {
+    const float phase = static_cast<float>(salt & 0xFFFFu) * 0.37f;
+    float n = sinf((x + phase) * 12.9898f + (z - phase) * 78.233f) * 43758.5453f;
     return n - floorf(n); // 0..1
     }
-    static float VillageHashAngle(float cx, float cz, float angle) {
-    // rumore stabile solo per angolo, non per ogni tile
-    float a = sinf(angle * 3.7f) * 0.5f + 0.5f;
-    float b = sinf(angle * 7.3f + cx * 0.1f) * 0.5f + 0.5f;
+    static float VillageHashAngle(float cx, float cz, float angle, unsigned int salt = 0) {
+    // rumore stabile solo per angolo, non per ogni tile; salt come sopra
+    const float phase = static_cast<float>(salt & 0xFFFFu) * 0.013f;
+    float a = sinf(angle * 3.7f + phase) * 0.5f + 0.5f;
+    float b = sinf(angle * 7.3f + cx * 0.1f - phase) * 0.5f + 0.5f;
     return (a * 0.6f + b * 0.4f); // 0..1 stabile per angolo
 }
 

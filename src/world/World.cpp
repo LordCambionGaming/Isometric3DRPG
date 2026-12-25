@@ -357,10 +357,10 @@ bool World::Initialize(const WorldConfig& config) { /* tuo codice identico */
     try {
         m_config = config;
         m_terrainGenerator = std::make_unique<TerrainGenerator>();
-        m_terrainGenerator->Initialize(m_config.seed);
+        m_terrainGenerator->Initialize(worldseed::SubSeed(m_config.seed, worldseed::System::Terrain));
         m_lastUpdateTime = 0.0f;
         m_chunkLoadTimer = 0.0f;
-        m_biomeManager.Initialize(m_config.seed);
+        m_biomeManager.Initialize(worldseed::SubSeed(m_config.seed, worldseed::System::Biomes));
         GenerateProceduralRockModels();
         m_initialized = true;
         TraceLog(LOG_INFO, "World initialized with seed: %u", m_config.seed);
@@ -429,7 +429,21 @@ void World::Render(bool withWater) {
         rlEnableDepthMask();
     }
 }
-void World::SetSeed(unsigned int seed) { if(m_config.seed==seed) return; m_config.seed=seed; if(m_terrainGenerator) m_terrainGenerator->SetSeed(seed); m_biomeManager.Initialize(seed); m_chunks.clear(); m_roadHeights.clear(); m_builtRoadEdges.clear(); m_roadObstacles.clear(); m_villageCenters.clear(); GenerateInitialChunks(); }
+void World::SetSeed(unsigned int seed) {
+    if (m_config.seed == seed) return;
+    m_config.seed = seed;
+    if (m_terrainGenerator) m_terrainGenerator->SetSeed(worldseed::SubSeed(seed, worldseed::System::Terrain));
+    m_biomeManager.Initialize(worldseed::SubSeed(seed, worldseed::System::Biomes));
+    // Via tutto quello che era stato generato col vecchio seed, comprese le
+    // aree appiattite/asciugate dei villaggi: appartengono al vecchio mondo.
+    m_chunks.clear();
+    m_roadHeights.clear();
+    m_builtRoadEdges.clear();
+    m_roadObstacles.clear();
+    m_villageCenters.clear();
+    m_flattenAreas.clear();
+    GenerateInitialChunks();
+}
 Chunk* World::GetChunk(int x,int z){ ChunkKey key={x,z}; auto it=m_chunks.find(key); return (it!=m_chunks.end())?it->second.get():nullptr; }
 
 void World::LoadChunkAt(int x, int z) {
@@ -505,7 +519,7 @@ bool World::GetFlattenedHeight(float wx, float wz, float& outHeight) const {
         float dist = sqrtf(dx*dx + dz*dz);
         
         float angle = atan2f(dz, dx);
-        float n = VillageHashAngle(a.x, a.z, angle);
+        float n = VillageHashAngle(a.x, a.z, angle, worldseed::SeedSalt(m_config.seed, worldseed::System::Roads));
         float irregularRadius = a.radius + (n * 14.0f - 7.0f); // + -7 variazione
         
         float innerRadius = a.radius - 8.0f; // 0..(radius-8) sempre piatto, garantito
@@ -547,7 +561,7 @@ void World::ForceDryArea(float centerX, float centerZ, float radius) {
                 float dx = wx - centerX; float dz = wz - centerZ;
                 float dist = sqrtf(dx*dx + dz*dz);
                 float angle = atan2f(dz, dx);
-                float n = VillageHashAngle(centerX, centerZ, angle);
+                float n = VillageHashAngle(centerX, centerZ, angle, worldseed::SeedSalt(m_config.seed, worldseed::System::Roads));
                 float irregularRadius = radius + (n * 14.0f - 7.0f);
 
                 if (dist <= irregularRadius) {
@@ -792,7 +806,7 @@ void World::BuildRoadEdge(int idxA, int idxB) {
     };
 
     // Gentle low-frequency contour bias so roads have graceful sweeping curves instead of ruler-straight lines.
-    const float seedPhase = static_cast<float>(m_config.seed & 0xFFFFu) * 0.017f;
+    const float seedPhase = static_cast<float>(worldseed::SubSeed(m_config.seed, worldseed::System::Roads) & 0xFFFFu) * 0.017f;
     auto gentleCurveCost = [&](int tx, int tz) -> float {
         const float fx = static_cast<float>(tx) * 0.022f + seedPhase;
         const float fz = static_cast<float>(tz) * 0.022f - seedPhase;

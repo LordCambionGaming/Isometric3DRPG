@@ -1,3 +1,4 @@
+#include "world/WorldSeed.h"
 #include "world/WorldFeatureGenerator.h"
 #include "world/TerrainGenerator.h"
 #include <cmath>
@@ -10,7 +11,7 @@ static constexpr float LAKE_THRESHOLD = -0.20f;
 static constexpr float RIVER_FREQ = 0.008f;
 static constexpr float RIVER_WIDTH = 0.15f;
 
-WorldFeatureGenerator::WorldFeatureGenerator() : m_seed(12345) {}
+WorldFeatureGenerator::WorldFeatureGenerator() : m_seed(worldseed::kLegacySeed) {}
 void WorldFeatureGenerator::Initialize(unsigned int seed) { m_seed = seed; }
 
 float WorldFeatureGenerator::ContinentalNoise(int x, int z) const {

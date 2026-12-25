@@ -185,8 +185,11 @@ void Chunk::GenerateRocks(World* world) {
     const int baseX = m_x * m_size;
     const int baseZ = m_z * m_size;
 
-    auto hash2D = [](int x, int z, uint32_t salt) -> uint32_t {
-        uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u + salt * 2147483647u;
+    // Le rocce prima non avevano seed: ora seguono il sotto-seed Rocks
+    // (0 per il mondo storico, quindi le rocce vecchie restano dov'erano).
+    const uint32_t rockSalt = world ? worldseed::SeedSalt(world->GetSeed(), worldseed::System::Rocks) : 0u;
+    auto hash2D = [rockSalt](int x, int z, uint32_t salt) -> uint32_t {
+        uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u + salt * 2147483647u + rockSalt;
         h = (h ^ (h >> 13)) * 1274126177u;
         return h ^ (h >> 16);
     };
@@ -211,7 +214,8 @@ void Chunk::GenerateRocks(World* world) {
 
     // Low-frequency cluster map so rocks form natural outcrops instead of uniform scatter.
     auto clusterDensity = [&](int wx, int wz) -> float {
-        const float n1 = std::sin(static_cast<float>(wx) * 0.14f + std::cos(static_cast<float>(wz) * 0.11f) * 1.3f);
+        const float rockPhase = static_cast<float>(rockSalt & 0xFFFFu) * 0.001f;
+        const float n1 = std::sin(static_cast<float>(wx) * 0.14f + rockPhase + std::cos(static_cast<float>(wz) * 0.11f) * 1.3f);
         const float n2 = std::cos(static_cast<float>(wz) * 0.16f - std::sin(static_cast<float>(wx) * 0.12f) * 1.1f);
         return (n1 * 0.5f + n2 * 0.5f) * 0.5f + 0.5f; // 0..1
     };
@@ -432,11 +436,16 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrainGenerator, World* wor
     const int chunkOffsetX = m_x * m_size;
     const int chunkOffsetZ = m_z * m_size;
 
-    static const BiomeManager fallbackBiome = [&] {
-        BiomeManager bm;
-        bm.Initialize(terrainGenerator.GetSeed());
-        return bm;
-    }();
+    // Solo se qualcuno genera un chunk senza World (nel gioco non succede).
+    // Va reinizializzato se il seed cambia, altrimenti resta il primo mondo.
+    static BiomeManager fallbackBiome;
+    static unsigned int fallbackSeed = 0;
+    static bool fallbackReady = false;
+    if (!fallbackReady || fallbackSeed != terrainGenerator.GetSeed()) {
+        fallbackBiome.Initialize(terrainGenerator.GetSeed());
+        fallbackSeed = terrainGenerator.GetSeed();
+        fallbackReady = true;
+    }
     const BiomeManager& biomeManager = world ? world->GetBiomeManager() : fallbackBiome;
     const std::vector<int> rawBiomes = biomeManager.GetRawBiomeArea(chunkOffsetX, chunkOffsetZ, m_size, m_size);
 
@@ -516,7 +525,7 @@ void Chunk::GenerateForestTrees(const TerrainGenerator& terrainGenerator, World*
     m_trees.clear();
     const int chunkOffsetX = m_x * m_size;
     const int chunkOffsetZ = m_z * m_size;
-    const unsigned int seed = terrainGenerator.GetSeed();
+    const unsigned int seed = world ? worldseed::SubSeed(world->GetSeed(), worldseed::System::Vegetation) : terrainGenerator.GetSeed();
 
     auto hashFloat = [seed](int x, int z, unsigned int salt) -> float {
         unsigned int h = seed ^ salt;

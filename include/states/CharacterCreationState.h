@@ -22,6 +22,7 @@ public:
         std::array<int, core::kAbilityCount> assigned{};
         int page = 1; // se torniamo dai dadi, torniamo alla pagina 1 (statistiche)
         int row = 0;
+        std::string seedText; // il seed scritto dal giocatore, sopravvive ai dadi
     };
 
     explicit CharacterCreationState(Game* game);
@@ -41,8 +42,9 @@ private:
     static constexpr int kRowAppHairStyle = 2;
     static constexpr int kRowAppSkinColor = 3;
     static constexpr int kRowAppHairColor = 4;
-    static constexpr int kRowAppNext = 5;
-    static constexpr int kRowAppCount = 6;
+    static constexpr int kRowAppSeed = 5;
+    static constexpr int kRowAppNext = 6;
+    static constexpr int kRowAppCount = 7;
 
     // Pagina 1: Statistiche & Classe
     static constexpr int kPageAbilities = 1;
@@ -83,6 +85,8 @@ private:
     // Aspetto
     core::CharacterAppearance m_appearance;
     bool m_editingName = false;
+    std::string m_seedText; // precompilato casuale, modificabile (numero o parola)
+    bool m_editingSeed = false;
 
     // 3D Preview
     Camera3D m_previewCamera{};

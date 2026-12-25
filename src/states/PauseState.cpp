@@ -32,7 +32,11 @@ void PauseState::Render() {
         { lang::Get("pause.return_menu"), "" },
         { lang::Get("menu.quit"), "" }
     };
-    ui::menu::Draw(lang::Get("pause.title").c_str(), lang::Get("pause.subtitle").c_str(), items, m_selectedOption);
+    // Sotto il titolo, il seed di questo mondo: cosi' puoi condividerlo.
+    const std::string seedText = m_game ? m_game->GetWorldSeedText() : std::string{};
+    const std::string subtitle = lang::Get("pause.subtitle") + "  |  " +
+        lang::Get("character.world_seed") + ": " + seedText;
+    ui::menu::Draw(lang::Get("pause.title").c_str(), subtitle.c_str(), items, m_selectedOption);
 }
 
 void PauseState::HandleInput() {

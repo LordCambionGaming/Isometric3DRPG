@@ -783,7 +783,7 @@ bool Player::HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& 
     return true;
 }
 
-void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
+void Player::RenderHeldItems(const Vector3& drawPos, float scale, const Shader* overrideShader) const {
     if (!m_itemVisuals) return;
 
     // The bow clip of the player drives the bow's own animation (string, limbs, nocked arrow).
@@ -818,7 +818,7 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
                     MatrixRotateY(90.0f * DEG2RAD));
                 hand = MatrixMultiply(swordRotation, hand);
             }
-            m_itemVisuals->DrawInHand(s.id, hand, bowPhase);
+            m_itemVisuals->DrawInHand(s.id, hand, bowPhase, overrideShader);
         }
     }
 
@@ -834,7 +834,7 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
                 MatrixTranslate(-0.04f, -0.34f, -0.14f));
             quiverToWorld = MatrixMultiply(quiverLocal, chest);
             quiverVisible = true;
-            m_itemVisuals->DrawInHand(core::items::Quiver, quiverToWorld);
+            m_itemVisuals->DrawInHand(core::items::Quiver, quiverToWorld, -1.0f, overrideShader);
         }
     }
 
@@ -861,7 +861,7 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale) const {
             const Matrix arrowToWorld = MatrixMultiply(
                 QuaternionToMatrix(rotation),
                 MatrixTranslate(arrowCenter.x, arrowCenter.y, arrowCenter.z));
-            m_itemVisuals->DrawInHand(core::items::Arrow, arrowToWorld);
+            m_itemVisuals->DrawInHand(core::items::Arrow, arrowToWorld, -1.0f, overrideShader);
         }
     }
 
@@ -912,7 +912,7 @@ void Player::RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* over
 
     const float savedYaw = m_visualYaw;
     const_cast<Player*>(this)->m_visualYaw = yawDegrees * DEG2RAD;
-    RenderHeldItems(drawPos, scale);
+    RenderHeldItems(drawPos, scale, overrideShader);
     const_cast<Player*>(this)->m_visualYaw = savedYaw;
 
     for (size_t i = 0; i < m_equipmentModels.size(); ++i) {

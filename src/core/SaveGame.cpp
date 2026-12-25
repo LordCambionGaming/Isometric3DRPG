@@ -12,7 +12,7 @@ namespace {
 
 using Json = nlohmann::json;
 constexpr const char* kSavePath = "saves/quick_save.json";
-constexpr int kSaveVersion = 3;
+constexpr int kSaveVersion = 4; // v4: aggiunge world_seed (testo + numero)
 
 Json WritePosition(Vector3 position) {
     return Json{ { "x", position.x }, { "y", position.y }, { "z", position.z } };
@@ -150,6 +150,7 @@ bool SaveGame::Write(const SaveGameData& data) {
             { "version", kSaveVersion },
             { "player_position", WritePosition(data.playerPosition) },
             { "time_of_day", data.timeOfDay },
+            { "world_seed", { { "text", data.worldSeedText }, { "value", data.worldSeedValue } } },
             { "character", WriteCharacter(data.character) },
             { "quests", { { "village_letter", static_cast<int>(data.quests.villageLetter) } } },
             { "test_mob", data.hasTestMob ? Json{
@@ -179,6 +180,17 @@ bool SaveGame::Read(SaveGameData& data) {
         SaveGameData loaded;
         if (!ReadPosition(root.at("player_position"), loaded.playerPosition) ||
             !ReadCharacter(root.at("character"), loaded.character)) return false;
+
+        if (version >= 4 && root.contains("world_seed")) {
+            const Json& seed = root.at("world_seed");
+            if (!seed.is_object() || !seed.contains("text") || !seed.contains("value") ||
+                !seed.at("text").is_string() || !seed.at("value").is_number_unsigned()) return false;
+            loaded.worldSeedText = seed.at("text").get<std::string>();
+            if (loaded.worldSeedText.size() > 64) return false;
+            const std::uint64_t value = seed.at("value").get<std::uint64_t>();
+            if (value > 0xFFFFFFFFull) return false;
+            loaded.worldSeedValue = static_cast<std::uint32_t>(value);
+        }
 
         if (version >= 3 && root.contains("time_of_day")) {
         const float t = root.at("time_of_day").get<float>();

@@ -10,6 +10,7 @@
 #include "core/CombatSystem.h"
 #include "core/QuestLog.h"
 #include "core/SaveGame.h"
+#include "world/WorldSeed.h"
 #include <entities/Mob.h>
 #include "ui/HUD.h"
 #include "ui/InteractionMenu.h"
@@ -37,7 +38,7 @@ public:
     bool Initialize();
     void ResetGameSession();
     void CreateGameSession();
-    void StartNewGameLoading(const core::Character& character);
+    void StartNewGameLoading(const core::Character& character, const std::string& seedText);
     void SetupPlayerVisuals();
     void AdvanceSessionLoading(float deltaTime);
     float GetLoadingProgress() const;
@@ -45,6 +46,9 @@ public:
     bool SaveGame();
     bool LoadGame();
     bool HasSave() const;
+    // Il seed della partita in corso: testo scritto dal giocatore e numero.
+    const std::string& GetWorldSeedText() const { return m_worldSeedText; }
+    unsigned int GetWorldSeedValue() const { return m_worldSeedValue; }
     core::QuestLog& GetQuestLog() { return m_questLog; }
     void EnterVillageBuilding(int buildingIndex);
     void ExitVillageBuilding();
@@ -124,6 +128,10 @@ private:
     float m_sessionLoadTimer = 0.0f;
     std::string m_loadingMessage = "Preparazione del mondo";
     core::Character m_pendingCharacter;
+    // Seed della sessione: si decide PRIMA di CreateGameSession() e da li'
+    // in poi comanda tutta la generazione (spawn, terreno, villaggi, strade).
+    std::string m_worldSeedText = std::to_string(worldseed::kLegacySeed);
+    unsigned int m_worldSeedValue = worldseed::kLegacySeed;
     core::SaveGameData m_pendingSaveData;
     const VillageNpc* m_hoveredNpc = nullptr;
     core::QuestLog m_questLog;

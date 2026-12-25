@@ -55,6 +55,7 @@
 #include "rendering/ItemVisuals.h" 
 
 #include "world/TerrainGenerator.h"
+#include "world/WorldSeed.h"
 
 #include <raymath.h>
 
@@ -234,7 +235,9 @@ bool Game::Initialize() {
 
         WorldConfig worldConfig;
 
-        worldConfig.seed = 12345;
+        // Mondo provvisorio dietro il menu: la sessione vera (nuova partita
+        // o caricamento) lo ricrea col seed scelto/salvato.
+        worldConfig.seed = worldseed::kLegacySeed;
 
         worldConfig.chunkSize = 16;
 
@@ -440,7 +443,7 @@ void Game::CreateGameSession() {
 
     WorldConfig worldConfig;
 
-    worldConfig.seed = 12345;
+    worldConfig.seed = m_worldSeedValue;
 
     worldConfig.chunkSize = 16;
 
@@ -470,6 +473,8 @@ void Game::CreateGameSession() {
 
         m_world->Initialize(worldConfig);
 
+    } else if (m_world->GetSeed() != worldConfig.seed) {
+        m_world->SetSeed(worldConfig.seed);
     }
 
 
@@ -496,7 +501,7 @@ void Game::CreateGameSession() {
 
     // 1. Registra/asciuga l'area PRIMA di leggere la quota
 
-    float r = 35.0f + (World::VillageHash(spawn.x, spawn.z) * 15.0f);
+    float r = 35.0f + (World::VillageHash(spawn.x, spawn.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f);
 
     m_world->ForceDryArea(spawn.x, spawn.z, r);
 
@@ -687,7 +692,7 @@ void Game::AdvanceSessionLoading(float deltaTime) {
 
             for (const Vector3& center : m_village->GetVillageCenters()) {
 
-                const float rr = 35.0f + (World::VillageHash(center.x, center.z) * 15.0f);
+                const float rr = 35.0f + (World::VillageHash(center.x, center.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f);
 
                 m_world->ForceDryArea(center.x, center.z, rr);
 
@@ -1030,7 +1035,15 @@ void Game::SetupPlayerVisuals() {
 
 
 
-void Game::StartNewGameLoading(const core::Character& character) {
+void Game::StartNewGameLoading(const core::Character& character, const std::string& seedText) {
+
+    // Il seed si fissa qui, prima di creare il mondo: da questo momento
+    // spawn, terreno, villaggi e strade nascono tutti da lui.
+    // Testo vuoto = seed casuale (lo decide worldseed::Parse).
+    const worldseed::ParsedSeed seed = worldseed::Parse(seedText);
+    m_worldSeedText = seed.text;
+    m_worldSeedValue = seed.value;
+    TraceLog(LOG_INFO, "New game world seed: %s (%u)", m_worldSeedText.c_str(), m_worldSeedValue);
 
     ResetGameSession();
 
@@ -1066,6 +1079,9 @@ bool Game::SaveGame() {
 
     data.playerPosition = m_player->GetPosition();
 
+    data.worldSeedText = m_worldSeedText;
+    data.worldSeedValue = m_worldSeedValue;
+
     if (m_lightingSystem) data.timeOfDay = m_lightingSystem->GetTimeOfDay();
 
     if (m_testMob) {
@@ -1093,6 +1109,11 @@ bool Game::LoadGame() {
     if (!core::SaveGame::Read(data)) return false;
 
 
+
+    // Il seed salvato (o il mondo storico per i vecchi salvataggi) va
+    // fissato prima di CreateGameSession(), come per la nuova partita.
+    m_worldSeedText = data.worldSeedText;
+    m_worldSeedValue = data.worldSeedValue;
 
     ResetGameSession();
 
@@ -1437,6 +1458,9 @@ void Game::ResetGameSession() {
     if (m_testMob) m_testMob.reset();
     m_wildChickens.clear();
     m_chickenSpawnTimer = 4.0f;
+    // Le galline sono gameplay, non generazione del mondo: il loro RNG
+    // riparte casuale a ogni sessione, non deve seguire il seed.
+    m_chickenSpawnRng = worldseed::RandomValue();
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
     m_inForestEncounter = false;
@@ -1587,7 +1611,7 @@ if (added) {
 
     for (Vector3 c : m_village->GetVillageCenters()) {
 
-        float r = 35.0f + (World::VillageHash(c.x, c.z) * 15.0f); // 35..50 random per villaggio
+        float r = 35.0f + (World::VillageHash(c.x, c.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f); // 35..50 per villaggio, dal seed
 
         m_world->ForceDryArea(c.x, c.z, r);
 

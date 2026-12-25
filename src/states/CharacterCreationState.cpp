@@ -7,6 +7,7 @@
 #include "core/Game.h"
 #include "entities/Player.h"
 #include "ui/GothicTheme.h"
+#include "world/WorldSeed.h"
 #include "../physics/ClothPhysics.h"
 #include <raylib.h>
 #include <rlgl.h>
@@ -108,6 +109,7 @@ CharacterCreationState::CharacterCreationState(Game* game, const Progress& progr
     , m_pool(progress.pool)
     , m_rolled(progress.rolled)
     , m_assigned(progress.assigned)
+    , m_seedText(progress.seedText)
     , m_restored(true)
 {
     m_type = GameStateType::CharacterCreation;
@@ -123,6 +125,7 @@ CharacterCreationState::Progress CharacterCreationState::Snapshot() const {
     p.pool = m_pool;
     p.rolled = m_rolled;
     p.assigned = m_assigned;
+    p.seedText = m_seedText;
     return p;
 }
 
@@ -148,6 +151,8 @@ void CharacterCreationState::Enter() {
     m_appearance.hairStyle = "crop";
     m_appearance.skinColorIndex = 1;
     m_appearance.hairColorIndex = 0;
+    m_seedText = worldseed::RandomText(); // un mondo nuovo ogni volta, se non lo tocchi
+    m_editingSeed = false;
 
     m_method = Method::Roll;
     m_class = core::CharacterClass::Warrior;
@@ -459,6 +464,24 @@ core::Character CharacterCreationState::Build() const {
 }
 
 void CharacterCreationState::HandleInput() {
+    if (m_editingSeed) {
+        int key = GetCharPressed();
+        while (key > 0) {
+            if ((key >= 32) && (key <= 125) && (m_seedText.length() < 24)) {
+                m_seedText.push_back((char)key);
+            }
+            key = GetCharPressed();
+        }
+        if (IsKeyPressed(KEY_BACKSPACE)) {
+            if (!m_seedText.empty()) m_seedText.pop_back();
+        }
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE)) {
+            // Vuoto va bene: alla conferma diventa un seed casuale.
+            m_editingSeed = false;
+        }
+        return;
+    }
+
     if (m_editingName) {
         int key = GetCharPressed();
         while (key > 0) {
@@ -499,11 +522,15 @@ void CharacterCreationState::HandleInput() {
             else if (m_row == kRowAppHairStyle) CycleHairStyle(dir);
             else if (m_row == kRowAppSkinColor) CycleSkinColor(dir);
             else if (m_row == kRowAppHairColor) CycleHairColor(dir);
+            else if (m_row == kRowAppSeed) m_seedText = worldseed::RandomText(); // SX/DX: altro mondo
         }
+        if (m_row == kRowAppSeed && IsKeyPressed(KEY_R)) m_seedText = worldseed::RandomText();
 
         if (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm)) {
             if (m_row == kRowAppName) {
                 m_editingName = true;
+            } else if (m_row == kRowAppSeed) {
+                m_editingSeed = true;
             } else if (m_row == kRowAppNext) {
                 m_page = kPageAbilities;
                 m_row = (m_method == Method::Roll && RollRowActive()) ? kRowRoll : kRowMethod;
@@ -539,7 +566,7 @@ void CharacterCreationState::HandleInput() {
         }
         if (m_row == kRowConfirm && AllAssigned()) {
             const core::Character character = Build();
-            if (m_game) m_game->StartNewGameLoading(character);
+            if (m_game) m_game->StartNewGameLoading(character, m_seedText);
             return;
         }
     }
@@ -688,6 +715,18 @@ void CharacterCreationState::Render() {
         DrawLabel(font, TextFormat("<  %s  >", kHairPalette[hairIdx].name), left + 200.0f, y, 22.0f, rowColor(kRowAppHairColor));
         DrawRectangleRec({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, kHairPalette[hairIdx].color);
         DrawRectangleLinesEx({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);
+        y += kRowH + 12.0f;
+
+        // --- Seed del mondo ---
+        if (m_row == kRowAppSeed) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
+        DrawLabel(font, lang::Get("character.world_seed").c_str(), left, y, 22.0f, rowColor(kRowAppSeed));
+        std::string seedDisplay = m_seedText.empty() ? lang::Get("character.seed_random") : m_seedText;
+        if (m_editingSeed) seedDisplay += "_";
+        DrawLabel(font, TextFormat("[ %s ]", seedDisplay.c_str()), left + 200.0f, y, 22.0f,
+                  m_editingSeed ? kGoldBright : rowColor(kRowAppSeed));
+        if (m_row == kRowAppSeed && !m_editingSeed) {
+            DrawLabel(font, lang::Get("character.edit_seed_hint").c_str(), left + 390.0f, y + 3.0f, 16.0f, Fade(kBone, 0.65f));
+        }
         y += kRowH + 40.0f;
 
         // Bottone Avanti

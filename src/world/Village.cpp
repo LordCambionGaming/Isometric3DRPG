@@ -216,7 +216,7 @@ std::optional<Vector3> FindVillageSiteForRegion(const World& world, int regionX,
 
 
 
-    const std::uint32_t seed = world.GetSeed() ^ (static_cast<std::uint32_t>(regionX) * 73856093u) ^ (static_cast<std::uint32_t>(regionZ) * 19349663u);
+    const std::uint32_t seed = worldseed::SubSeed(world.GetSeed(), worldseed::System::Villages) ^ (static_cast<std::uint32_t>(regionX) * 73856093u) ^ (static_cast<std::uint32_t>(regionZ) * 19349663u);
 
     const float villageYaw = static_cast<float>((seed >> 2) % 4u) * 90.0f;
 
@@ -518,7 +518,7 @@ bool Village::EnsureVillagesNear(const World& world, Vector3 position) {
 
             if (overlapsExisting) continue;
 
-            const uint32_t yawSeed = world.GetSeed() ^ (uint32_t)regionX*73856093u ^ (uint32_t)regionZ*19349663u;
+            const uint32_t yawSeed = worldseed::SubSeed(world.GetSeed(), worldseed::System::Villages) ^ (uint32_t)regionX*73856093u ^ (uint32_t)regionZ*19349663u;
 
             float yaw = (float)((yawSeed>>2)%4u)*90.0f;
 

@@ -1,10 +1,11 @@
+#include "world/WorldSeed.h"
 #include "world/TerrainGenerator.h"
 #include <cmath>
 #include <raylib.h>
 #include <raymath.h>
 
 TerrainGenerator::TerrainGenerator()
-    : m_seed(12345)
+    : m_seed(worldseed::kLegacySeed)
 {
 }
 

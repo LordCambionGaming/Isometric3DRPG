@@ -1,4 +1,5 @@
 #pragma once
+#include "world/WorldSeed.h"
 
 #include <raylib.h>
 #include <vector>
@@ -47,7 +48,7 @@ public:
     BiomeManager();
     ~BiomeManager();
 
-    void Initialize(unsigned int seed = 12345);
+    void Initialize(unsigned int seed = worldseed::kLegacySeed);
 
     BiomeType GetBiome(float height, float temperature, float humidity) const;
     std::vector<BiomeType> GetBiomeArea(int worldX, int worldZ, int width, int height) const;
@@ -69,5 +70,5 @@ private:
 
     std::vector<BiomeData> m_biomes;
     std::shared_ptr<BiomeLayer> m_biomeLayer;
-    unsigned int m_seed = 12345;
+    unsigned int m_seed = worldseed::kLegacySeed;
 };
