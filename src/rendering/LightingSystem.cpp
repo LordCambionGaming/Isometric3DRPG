@@ -20,7 +20,11 @@ Vector3 LerpV(Vector3 a, Vector3 b, float f) {
 
 // Cielo e ambiente nel tempo (t: 0 = mezzanotte, 0.25 = alba, 0.5 = mezzogiorno, 0.75 = tramonto).
 // La notte � blu scuro ma non nera: ambiente 0.45 con tinta fredda.
-Atmos EvalAtmos(float t) {
+// sunReturn: quanto sole e' tornato (0 = solo crepuscolo, 1 = giorno
+// vero). Di giorno cielo e ambiente vengono tirati verso i colori del
+// tramonto finche' le torri non cadono: il ciclo gira, ma il sole non
+// sale mai davvero. Di notte non cambia niente.
+Atmos EvalAtmos(float t, float sunReturn) {
     const Atmos night{ {0.07f, 0.10f, 0.24f}, {0.30f, 0.38f, 0.65f}, 0.45f };
     const Atmos dawn { {0.80f, 0.47f, 0.32f}, {0.85f, 0.65f, 0.60f}, 0.45f };
     const Atmos day  { {0.24f, 0.47f, 0.78f}, {0.60f, 0.60f, 0.60f}, 0.40f };
@@ -30,31 +34,49 @@ Atmos EvalAtmos(float t) {
         {0.64f, day},   {0.73f, dusk},  {0.82f, night}, {1.00f, night}
     };
     const int n = (int)(sizeof(keys) / sizeof(keys[0]));
+    Atmos result = keys[n - 1].a;
     for (int i = 0; i < n - 1; ++i) {
         if (t <= keys[i + 1].t) {
             const float f = SmoothStep(keys[i].t, keys[i + 1].t, t);
-            return { LerpV(keys[i].a.sky, keys[i + 1].a.sky, f),
-                     LerpV(keys[i].a.amb, keys[i + 1].a.amb, f),
-                     keys[i].a.ambI + (keys[i + 1].a.ambI - keys[i].a.ambI) * f };
+            result = { LerpV(keys[i].a.sky, keys[i + 1].a.sky, f),
+                       LerpV(keys[i].a.amb, keys[i + 1].a.amb, f),
+                       keys[i].a.ambI + (keys[i + 1].a.ambI - keys[i].a.ambI) * f };
+            break;
         }
     }
-    return keys[n - 1].a;
+    // Quanto siamo nel pieno del giorno: li' il tetto del crepuscolo
+    // si vede di piu'. All'alba e al tramonto la luce e' gia' quella.
+    const float daylight = SmoothStep(0.27f, 0.40f, t) *
+                           (1.0f - SmoothStep(0.60f, 0.73f, t));
+    const float cap = (1.0f - sunReturn) * daylight;
+    if (cap > 0.001f) {
+        result.sky = LerpV(result.sky, dusk.sky, cap * 0.88f);
+        result.amb = LerpV(result.amb, dusk.amb, cap * 0.75f);
+        result.ambI += cap * 0.05f; // crepuscolo luminoso, non buio
+    }
+    return result;
 }
 
 
 struct SunInfo { Vector3 dir; Vector3 color; float shadowStrength; };
 
-SunInfo EvalSun(float t) {
+SunInfo EvalSun(float t, float sunReturn) {
     const float A = (t - 0.25f) * 2.0f * PI;
     const float s = sinf(A), c = cosf(A);
     SunInfo r;
     if (s >= 0.0f) {
-        // Sole: a mezzogiorno (c = 0) la z � 0, quindi la luce � verticale e l'ombra sta sotto l'oggetto
-        r.dir = Vector3Normalize({ c, fmaxf(s, 0.25f), 0.3f * fabsf(c) });
-        const float k    = SmoothStep(0.0f, 0.25f, s);
-        const float warm = 1.0f - SmoothStep(0.0f, 0.5f, s);
+        // Sole fermo all'orizzonte: finche' le torri stanno in piedi
+        // l'altezza del sole e' schiacciata verso il crepuscolo, la
+        // luce resta calda e le ombre lunghe. Ogni torre caduta lo
+        // lascia salire un po' di piu'.
+        const float lift = 0.16f + 0.84f * sunReturn;
+        const float high = s * lift;
+        r.dir = Vector3Normalize({ c, fmaxf(high, 0.14f), 0.3f * fabsf(c) });
+        const float k    = SmoothStep(0.0f, 0.25f, s) * (0.62f + 0.38f * sunReturn);
+        const float warm = 1.0f - SmoothStep(0.0f, 0.5f, high);
         r.color = { 1.0f * k, (0.92f - 0.32f * warm) * k, (0.82f - 0.52f * warm) * k };
-        r.shadowStrength = 0.4f + 0.6f * SmoothStep(0.0f, 0.25f, s);
+        r.shadowStrength = (0.4f + 0.6f * SmoothStep(0.0f, 0.25f, high)) *
+                           (0.55f + 0.45f * sunReturn);
     } else {
         // Luna: alta nel cielo (ombre corte), debole, ombre morbide
         const float m = -s;
@@ -110,6 +132,8 @@ void LightingSystem::Initialize() {
         }
         m_locFogColor   = GetShaderLocation(m_lightingShader, "fogColor");
         m_locFogDensity = GetShaderLocation(m_lightingShader, "fogDensity");
+        m_locFogStart   = GetShaderLocation(m_lightingShader, "fogStart");
+        m_locFogEnd     = GetShaderLocation(m_lightingShader, "fogEnd");
         m_locExposure   = GetShaderLocation(m_lightingShader, "exposure");
     
 }
@@ -128,7 +152,7 @@ void LightingSystem::UpdateTimeOfDay(float deltaTime) {
 }
 
 Color LightingSystem::GetSkyColor() const {
-    const Atmos a = EvalAtmos(m_timeOfDay);
+    const Atmos a = EvalAtmos(m_timeOfDay, m_sunReturn);
     return Color{ (unsigned char)(a.sky.x * 255.0f), (unsigned char)(a.sky.y * 255.0f),
                   (unsigned char)(a.sky.z * 255.0f), 255 };
 }
@@ -145,8 +169,8 @@ void LightingSystem::AddPointLight(Vector3 pos, Color color, float radius) {
 void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     if (!m_shaderLoaded) return;
 
-    const Atmos a = EvalAtmos(m_timeOfDay);
-    const SunInfo sun = EvalSun(m_timeOfDay);
+    const Atmos a = EvalAtmos(m_timeOfDay, m_sunReturn);
+    const SunInfo sun = EvalSun(m_timeOfDay, m_sunReturn);
     Vector3 sunDir = sun.dir;
     Vector3 sunColor = sun.color;
     float shadowStrength = sun.shadowStrength;
@@ -181,9 +205,20 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
         SetShaderValueV(m_lightingShader, m_locLightRadii, radii, SHADER_UNIFORM_FLOAT, lightsCount);
     }
 
-    float fogDensity = 0.010f;
+    // Nebbia di distanza: copre i chunk non ancora caricati (raggio
+    // di rendering 3 chunk = 48 metri dal player). Parte morbida a
+    // 24 metri e a 52 e' piena, cosi' il bordo del mondo caricato
+    // non si vede mai, anche con la camera libera. Colore caldo e
+    // grigio da crepuscolo, mescolato al cielo del momento.
+    float fogDensity = 1.0f;
+    float fogStart = 24.0f;
+    float fogEnd = 52.0f;
     float exposure   = 1.05f;
-    SetShaderValue(m_lightingShader, m_locFogColor,   &a.sky,      SHADER_UNIFORM_VEC3);
+    const Vector3 warmGrey{ 0.62f, 0.52f, 0.46f };
+    Vector3 fogColor = LerpV(a.sky, warmGrey, 0.45f);
+    SetShaderValue(m_lightingShader, m_locFogColor,   &fogColor,   SHADER_UNIFORM_VEC3);
+    if (m_locFogStart >= 0) SetShaderValue(m_lightingShader, m_locFogStart, &fogStart, SHADER_UNIFORM_FLOAT);
+    if (m_locFogEnd >= 0) SetShaderValue(m_lightingShader, m_locFogEnd, &fogEnd, SHADER_UNIFORM_FLOAT);
     SetShaderValue(m_lightingShader, m_locFogDensity, &fogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(m_lightingShader, m_locExposure,   &exposure,   SHADER_UNIFORM_FLOAT);
     if (m_locViewPos >= 0) SetShaderValue(m_lightingShader, m_locViewPos, &cameraPos, SHADER_UNIFORM_VEC3);
@@ -236,7 +271,7 @@ void LightingSystem::InitShadows(int size) {
 
 void LightingSystem::BeginShadowPass(Vector3 focus) {
     if (!m_shadowsReady) return;
-       const Vector3 d = EvalSun(m_timeOfDay).dir;
+       const Vector3 d = EvalSun(m_timeOfDay, m_sunReturn).dir;
 
     Camera3D lc{};
     lc.target = focus;

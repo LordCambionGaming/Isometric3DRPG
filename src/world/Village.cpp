@@ -256,10 +256,61 @@ std::optional<Vector3> FindVillageSiteForRegion(const World& world, int regionX,
 
 void DrawResident(const VillageNpc& npc, Vector3 position) {
 
+    // Abitante vero sul modello del player, con i suoi capelli.
+    if (npc.visual.Ready()) { npc.visual.Render(position, npc.facing, 1.0f); return; }
     if (!npc.model || npc.model->meshCount == 0) return;
 
     DrawModelEx(*npc.model, position, { 0.0f, 1.0f, 0.0f }, npc.facing, { 1.0f, 1.0f, 1.0f }, WHITE);
 
+}
+
+
+// Nomi veri medievali: ogni abitante ne ha uno suo, dal seed del
+// villaggio, cosi' la stessa persona resta la stessa a ogni visita.
+const char* VillagerName(bool female, std::uint32_t seed) {
+    static const char* kMale[] = {
+        "Bruno", "Aldo", "Ruggero", "Tommaso", "Guido", "Ugo",
+        "Ranieri", "Corrado", "Leone", "Orlando", "Tancredi", "Gherardo",
+        "Baldovino", "Folco", "Iacopo", "Simone", "Matteo", "Lorenzo",
+        "Niccolo", "Pietro", "Giovanni", "Marco", "Luca", "Andrea"
+    };
+    static const char* kFemale[] = {
+        "Elena", "Marta", "Lucia", "Agnese", "Beatrice", "Caterina",
+        "Giovanna", "Margherita", "Isabella", "Chiara", "Francesca",
+        "Antonia", "Bianca", "Costanza", "Fiammetta", "Ginevra",
+        "Laura", "Maddalena", "Orsola", "Sibilla", "Teresa", "Viola",
+        "Alessandra", "Rosa"
+    };
+    return female ? kFemale[seed % 24u] : kMale[seed % 24u];
+}
+
+// Colore pelle legato a dove vive il villaggio: piu' a sud (sole
+// forte) piu' scura, piu' a nord piu' chiara, con una base comune
+// per villaggio e piccola variazione per persona.
+Color VillagerSkin(Vector3 villageCenter, std::uint32_t seed) {
+    static const Color kTones[6] = {
+        { 242, 210, 178, 255 }, { 230, 192, 152, 255 },
+        { 214, 168, 124, 255 }, { 194, 142, 100, 255 },
+        { 168, 116, 80, 255 },  { 140, 92, 62, 255 },
+    };
+    // Latitudine: z cresce verso sud. Range utile circa -300..300.
+    float south = (villageCenter.z + 300.0f) / 600.0f;
+    south = south < 0.0f ? 0.0f : (south > 1.0f ? 1.0f : south);
+    const float villageBase = south * 3.4f +
+        static_cast<float>((seed >> 13) % 3u) * 0.35f;
+    const float personal = static_cast<float>((seed >> 17) % 3u) * 0.3f;
+    int index = static_cast<int>(villageBase + personal + 0.5f);
+    index = index < 0 ? 0 : (index > 5 ? 5 : index);
+    return kTones[index];
+}
+
+std::uint32_t VillageHashSeed(Vector3 center, unsigned int variantSeed,
+                              std::uint32_t salt) {
+    std::uint32_t hash = variantSeed * 2654435761u ^ salt;
+    hash ^= static_cast<std::uint32_t>(static_cast<int>(center.x) * 73856093);
+    hash ^= static_cast<std::uint32_t>(static_cast<int>(center.z) * 19349663);
+    hash ^= hash >> 13; hash *= 0x5bd1e995u; hash ^= hash >> 15;
+    return hash;
 }
 
 VillageNpc MakeNpc(const char* id, VillageNpcRole role, Vector3 villageCenter, Vector3 position, Color clothing, int homeBuilding, float wanderRadius, float waitTime) {
@@ -323,6 +374,17 @@ bool   g_hasCubeShader = false;
 Model  g_litCubeModel{};
 bool   g_hasLitCubeModel = false;
 
+void DrawLitBoxYaw(Vector3 position, float width, float height, float depth,
+                   float yawDegrees, Color color) {
+    if (!g_hasLitCubeModel) {
+        g_litCubeModel = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
+        g_hasLitCubeModel = true;
+    }
+    if (g_hasCubeShader) g_litCubeModel.materials[0].shader = g_cubeShader;
+    DrawModelEx(g_litCubeModel, position, Vector3{ 0.0f, 1.0f, 0.0f },
+                yawDegrees, Vector3{ width, height, depth }, color);
+}
+
 void DrawLitCube(Vector3 position, float width, float height, float depth, Color color) {
     if (!g_hasLitCubeModel) {
         g_litCubeModel = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
@@ -360,6 +422,13 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
     const nlohmann::json& layout=VillageLayout(); const std::size_t buildingStart=m_buildings.size(); const std::size_t npcStart=m_npcs.size();
 
     const auto rotatePosition=[villageYawDegrees](Vector3 position){const Vector2 rotated=RotateLocal(position.x,position.z,villageYawDegrees); return Vector3{rotated.x,position.y,rotated.y};};
+    // Variazione dal seed: ogni villaggio puo' nascere specchiato,
+    // con colori di tetto diversi e oggetti suoi. Niente villaggi
+    // fotocopia in attesa del rifacimento serio.
+    const std::uint32_t villageSeed=VillageHashSeed(center,variantSeed,0x56494C4Cu);
+    const bool mirrored=((villageSeed>>4)&1u)!=0u;
+    const float mirrorSign=mirrored?-1.0f:1.0f;
+    int buildingVariantIndex=0;
 
     if (layout.contains("instances") && layout["instances"].is_array()) {
 
@@ -372,18 +441,78 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
             // Natural elements (trees, bushes, rocks, pond, etc.) are temporarily omitted from villages so they don't block roads.
             if (instance.asset.rfind("village/props/", 0) == 0) continue;
 
-            if (data.contains("kind")&&data["kind"].is_string()){const std::string kind=data["kind"].get<std::string>(); const std::string baseHouseAsset="village/"+kind+".glb"; if((variantSeed&1u)!=0u) instance.asset=baseHouseAsset; if(std::find(m_modelAssets.begin(),m_modelAssets.end(),baseHouseAsset)==m_modelAssets.end()) m_modelAssets.push_back(baseHouseAsset);}
+            if (data.contains("kind")&&data["kind"].is_string()){
+                const std::string kind=data["kind"].get<std::string>();
+                // Colori tetto spenti e seri, scelti dal seed per casa:
+                // mattone, crema, pesca, oppure la casa base.
+                static const char* kRoofVariants[]={"brick","cream","peach",nullptr};
+                const std::uint32_t houseHash=VillageHashSeed(center,variantSeed,
+                    0x484F5553u+static_cast<std::uint32_t>(buildingVariantIndex)*7919u);
+                ++buildingVariantIndex;
+                const char* variant=kRoofVariants[houseHash%4u];
+                instance.asset=variant
+                    ? "village/variants/"+kind+"_"+variant+".glb"
+                    : "village/"+kind+".glb";
+                // Tinta calda e desaturata: niente colori da giocattolo.
+                static const Color kHouseTints[]={
+                    {255,255,255,255},{238,226,210,255},{226,214,196,255},
+                    {214,202,188,255},{232,218,200,255}};
+                instance.tint=kHouseTints[(houseHash>>3)%5u];
+            }
 
-            instance.center=center; instance.position=rotatePosition({data["pos"][0].get<float>(),data["pos"][1].get<float>(),data["pos"][2].get<float>()}); instance.yawDegrees=data.value("yaw_deg",0.0f)+villageYawDegrees; instance.scale=data.value("scale",1.0f); instance.collisionRadius=data.value("collision_radius",0.0f);
+            instance.center=center; instance.position=rotatePosition({mirrorSign*data["pos"][0].get<float>(),data["pos"][1].get<float>(),data["pos"][2].get<float>()}); instance.yawDegrees=mirrorSign*data.value("yaw_deg",0.0f)+villageYawDegrees; instance.scale=data.value("scale",1.0f); instance.collisionRadius=data.value("collision_radius",0.0f);
 
             if(std::find(m_modelAssets.begin(),m_modelAssets.end(),instance.asset)==m_modelAssets.end()) m_modelAssets.push_back(instance.asset);
 
-            if (data.contains("kind")&&data["kind"].is_string()){Building building; building.kind=data["kind"].get<std::string>(); building.center=center; building.position=instance.position; building.yawDegrees=instance.yawDegrees; building.halfWidth=data.value("half_width",2.5f); building.halfDepth=data.value("half_depth",2.0f); if(data.contains("door_step_pos")&&data["door_step_pos"].is_array()&&data["door_step_pos"].size()>=3) building.doorStep={data["door_step_pos"][0].get<float>(),data["door_step_pos"][1].get<float>(),data["door_step_pos"][2].get<float>()}; if(data.contains("road_path")&&data["road_path"].is_array()){for(const auto& point:data["road_path"]){if(point.is_array()&&point.size()>=2){const Vector2 roadPoint=RotateLocal(point[0].get<float>(),point[1].get<float>(),villageYawDegrees); building.roadPath.push_back(roadPoint);}}} building.instanceIndex=static_cast<int>(m_instances.size()); instance.buildingIndex=static_cast<int>(m_buildings.size()); m_buildings.push_back(std::move(building));}
+            if (data.contains("kind")&&data["kind"].is_string()){Building building; building.kind=data["kind"].get<std::string>(); building.center=center; building.position=instance.position; building.yawDegrees=instance.yawDegrees; building.halfWidth=data.value("half_width",2.5f); building.halfDepth=data.value("half_depth",2.0f); if(data.contains("door_step_pos")&&data["door_step_pos"].is_array()&&data["door_step_pos"].size()>=3) building.doorStep={mirrorSign*data["door_step_pos"][0].get<float>(),data["door_step_pos"][1].get<float>(),data["door_step_pos"][2].get<float>()}; if(data.contains("road_path")&&data["road_path"].is_array()){for(const auto& point:data["road_path"]){if(point.is_array()&&point.size()>=2){const Vector2 roadPoint=RotateLocal(mirrorSign*point[0].get<float>(),point[1].get<float>(),villageYawDegrees); building.roadPath.push_back(roadPoint);}}} building.instanceIndex=static_cast<int>(m_instances.size()); instance.buildingIndex=static_cast<int>(m_buildings.size()); m_buildings.push_back(std::move(building));}
 
             m_instances.push_back(std::move(instance));
 
         }
 
+    }
+
+    {
+        // Oggetti veri sparsi dal seed: barili, casse, panca, fieno,
+        // lanterna, cartello, pozzo. Stanno vicino alle case ma
+        // fuori dai sentieri, e ogni villaggio ha i suoi.
+        static const char* kVillageProps[]={
+            "village/props/barrel.glb","village/props/crate_stack.glb",
+            "village/props/bench.glb","village/props/haystack.glb",
+            "village/props/lantern_post.glb","village/props/signpost.glb",
+            "village/props/well.glb","village/props/fence_2m.glb"};
+        const int propCount=6+static_cast<int>(villageSeed%5u);
+        for(int i=0;i<propCount;++i){
+            const std::uint32_t h=VillageHashSeed(center,variantSeed,
+                0x50524F50u+static_cast<std::uint32_t>(i)*104729u);
+            const float angle=static_cast<float>(h%3600u)/3600.0f*6.2831853f;
+            const float radius=6.0f+static_cast<float>((h>>9)%13u);
+            Instance prop;
+            prop.asset=kVillageProps[(h>>5)%8u];
+            prop.center=center;
+            prop.position=rotatePosition({std::cos(angle)*radius,0.0f,
+                                          std::sin(angle)*radius});
+            // Niente oggetti dentro le case o in mezzo al sentiero.
+            bool blocked=false;
+            for(std::size_t bi=buildingStart;bi<m_buildings.size()&&!blocked;++bi){
+                const Building& b=m_buildings[bi];
+                const float dx=prop.position.x-b.position.x;
+                const float dz=prop.position.z-b.position.z;
+                if(dx*dx+dz*dz<30.0f) blocked=true;
+                for(const Vector2& rp:b.roadPath){
+                    const float rx=prop.position.x-rp.x;
+                    const float rz=prop.position.z-rp.y;
+                    if(rx*rx+rz*rz<2.6f) blocked=true;
+                }
+            }
+            if(blocked) continue;
+            prop.yawDegrees=static_cast<float>((h>>13)%360u)+villageYawDegrees;
+            prop.scale=0.9f+static_cast<float>((h>>17)%3u)*0.1f;
+            prop.tint=Color{232,224,212,255};
+            if(std::find(m_modelAssets.begin(),m_modelAssets.end(),prop.asset)==m_modelAssets.end())
+                m_modelAssets.push_back(prop.asset);
+            m_instances.push_back(std::move(prop));
+        }
     }
 
     const auto homeFor=[&](VillageNpcRole role,int fallback){const std::string kind=BuildingKindForRole(role); for(int index=static_cast<int>(buildingStart);index<static_cast<int>(m_buildings.size());++index){if(m_buildings[static_cast<std::size_t>(index)].kind==kind) return index;} const int buildingCount=static_cast<int>(m_buildings.size())-static_cast<int>(buildingStart); return buildingCount==0?-1:static_cast<int>(buildingStart)+fallback%buildingCount;};
@@ -394,7 +523,17 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
 
     const std::array<VillageNpc,5> residents={{MakeNpc("npc.blacksmith",VillageNpcRole::Blacksmith,center,homePosition(blacksmithHome,1.5f),Color{88,79,72,255},blacksmithHome,0.0f,5.0f),MakeNpc("npc.mayor",VillageNpcRole::Mayor,center,homePosition(mayorHome),Color{47,65,98,255},mayorHome,5.0f,2.1f),MakeNpc("npc.cleric",VillageNpcRole::Cleric,center,homePosition(clericHome),Color{211,198,166,255},clericHome,4.5f,1.8f),MakeNpc("npc.farmer",VillageNpcRole::Farmer,center,homePosition(farmerHome,-1.5f),Color{82,105,54,255},farmerHome,7.0f,3.0f),MakeNpc("npc.innkeeper",VillageNpcRole::Innkeeper,center,homePosition(innkeeperHome,1.5f),Color{113,66,45,255},innkeeperHome,4.0f,1.7f)}};
 
-    m_npcs.insert(m_npcs.end(),residents.begin(),residents.end()); m_npcs[npcStart+1].insideHome=true; m_npcs[npcStart+2].insideHome=true; for(std::size_t index=npcStart;index<m_npcs.size();++index) ApplyNpcAssets(m_npcs[index]);
+    m_npcs.insert(m_npcs.end(),residents.begin(),residents.end()); m_npcs[npcStart+1].insideHome=true; m_npcs[npcStart+2].insideHome=true;
+    for(std::size_t index=npcStart;index<m_npcs.size();++index){
+        VillageNpc& npc=m_npcs[index];
+        const std::uint32_t seed=VillageHashSeed(center,variantSeed,
+            static_cast<std::uint32_t>(index-npcStart+1)*0x9E3779B9u);
+        npc.appearanceSeed=seed;
+        npc.female=((seed>>3)&1u)!=0u; // stesso bit che usa HumanoidVisual
+        npc.name=VillagerName(npc.female,seed>>5);
+        npc.skin=VillagerSkin(center,seed);
+        ApplyNpcAssets(npc);
+    }
 
     const std::array<InteriorChest,5> chests={{ {blacksmithHome,{-2.5f,0.0f,-2.5f},50,{{core::items::Shortsword,1}},false},{mayorHome,{3.0f,0.0f,-2.0f},150,{{core::items::Longsword,1}},false},{clericHome,{-1.5f,0.0f,-2.0f},0,{{core::items::Bow,1}},false},{innkeeperHome,{2.0f,0.0f,0.0f},10,{{core::items::Dagger,1}},false},{farmerHome,{-2.0f,0.0f,1.0f},5,{{core::items::Arrow,20}},false} }};
 
@@ -404,7 +543,25 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
 
 void Village::RebuildRoadRuns(){m_roadRuns.clear(); std::unordered_set<std::int64_t> remainingRoadTiles; for(const Building& building:m_buildings){for(std::size_t segment=1;segment<building.roadPath.size();++segment){const Vector2 from=building.roadPath[segment-1]; const Vector2 to=building.roadPath[segment]; const float distance=std::fabs(to.x-from.x)+std::fabs(to.y-from.y); const int steps=std::max(1,static_cast<int>(std::ceil(distance))); for(int step=0;step<=steps;++step){const float amount=static_cast<float>(step)/static_cast<float>(steps); const int tileX=static_cast<int>(std::floor(building.center.x+from.x+(to.x-from.x)*amount)); const int tileZ=static_cast<int>(std::floor(building.center.z+from.y+(to.y-from.y)*amount)); remainingRoadTiles.insert((static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ));}}} std::vector<std::pair<int,int>> orderedRoadTiles; orderedRoadTiles.reserve(remainingRoadTiles.size()); for(const std::int64_t key:remainingRoadTiles) orderedRoadTiles.emplace_back(static_cast<std::int32_t>(static_cast<std::uint64_t>(key)>>32),static_cast<std::int32_t>(static_cast<std::uint32_t>(key))); std::sort(orderedRoadTiles.begin(),orderedRoadTiles.end(),[](const auto& left,const auto& right){return left.second==right.second?left.first<right.first:left.second<right.second;}); const auto roadKey=[](int tileX,int tileZ){return (static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ);}; for(const auto& tile:orderedRoadTiles){if(remainingRoadTiles.erase(roadKey(tile.first,tile.second))==0) continue; int tileCount=1; while(remainingRoadTiles.erase(roadKey(tile.first+tileCount,tile.second))>0) ++tileCount; m_roadRuns.push_back({{tile.first+0.5f,tile.second+0.5f},tileCount,true});} while(!remainingRoadTiles.empty()){const std::uint64_t key=static_cast<std::uint64_t>(*remainingRoadTiles.begin()); const int tileX=static_cast<std::int32_t>(key>>32); const int tileZ=static_cast<std::int32_t>(static_cast<std::uint32_t>(key)); remainingRoadTiles.erase(static_cast<std::int64_t>(key)); int tileCount=1; while(remainingRoadTiles.erase(roadKey(tileX,tileZ+tileCount))>0) ++tileCount; m_roadRuns.push_back({{tileX+0.5f,tileZ+0.5f},tileCount,false});}}
 
-void Village::ApplyNpcAssets(VillageNpc& npc){const std::size_t index=static_cast<std::size_t>(npc.role); if(index>=m_npcModels.size()) return; npc.model=m_npcModels[index]; npc.animations=m_npcAnimations[index]; npc.animationCount=m_npcAnimationCounts[index];}
+void Village::ApplyNpcAssets(VillageNpc& npc){
+    const std::size_t index=static_cast<std::size_t>(npc.role);
+    if(index<m_npcModels.size()){ npc.model=m_npcModels[index]; npc.animations=m_npcAnimations[index]; npc.animationCount=m_npcAnimationCounts[index]; }
+    // Abitante vero: base human del player, capelli intercambiabili,
+    // pelle del suo villaggio, colore del suo lavoro.
+    if(m_humanoidAssets && !npc.visual.Ready()){
+        npc.visual.SetupVillager(*m_humanoidAssets,
+            m_humanoidShader ? &m_humanoidShaderValue : nullptr,
+            npc.appearanceSeed, npc.skin, npc.clothing);
+        npc.female=npc.visual.IsFemale();
+    }
+}
+
+void Village::SetHumanoidAssets(AssetManager* assets, const Shader* lightingShader){
+    m_humanoidAssets=assets;
+    m_humanoidShader=lightingShader;
+    if(lightingShader) m_humanoidShaderValue=*lightingShader;
+    for(VillageNpc& npc:m_npcs) ApplyNpcAssets(npc);
+}
 
 void Village::SetModel(const std::string& asset, Model* model){m_models[asset]=model;}
 
@@ -412,9 +569,16 @@ void Village::SetNpcAssets(int index, Model* model, ModelAnimation* animations, 
 
 void Village::HighlightBuilding(int index){if(index<0||index>=static_cast<int>(m_buildings.size())) return; m_highlightedBuilding=index; m_highlightTimer=0.55f;}
 
-void Village::Update(const World& world, NavigationSystem& navigation, Vector3 playerPosition, float deltaTime, float timeOfDay){m_highlightTimer=std::max(0.0f,m_highlightTimer-deltaTime); if(m_highlightTimer==0.0f) m_highlightedBuilding=-1; const bool night=timeOfDay<0.18f||timeOfDay>0.82f; const float simulationDistance=(world.GetRenderRadius()+2.0f)*world.GetConfig().chunkSize*world.GetConfig().tileSize; const float simulationDistanceSquared=simulationDistance*simulationDistance; for(VillageNpc& npc:m_npcs){const float playerDx=npc.position.x-playerPosition.x; const float playerDz=npc.position.z-playerPosition.z; if(playerDx*playerDx+playerDz*playerDz>simulationDistanceSquared) continue; const Vector3 homeDoor=npc.homeBuilding>=0&&npc.homeBuilding<static_cast<int>(m_buildings.size())?DoorPosition(m_buildings[static_cast<std::size_t>(npc.homeBuilding)]):m_center; npc.position.y=world.GetHeightAt(npc.position.x,npc.position.z); const bool daytimeIndoor=npc.role==VillageNpcRole::Mayor||npc.role==VillageNpcRole::Cleric||(npc.role==VillageNpcRole::Innkeeper&&timeOfDay>=0.48f&&timeOfDay<0.66f); const bool wantsHome=night||daytimeIndoor; const auto setDestination=[&](Vector3 destination){std::vector<Vector3> othersPos; othersPos.reserve(m_npcs.size()); for(const VillageNpc& other:m_npcs){if(&other!=&npc) othersPos.push_back(other.position);} navigation.SetOccupiedTiles(othersPos); const std::vector<TileCoord> path=navigation.FindPath(static_cast<int>(std::floor(npc.position.x)),static_cast<int>(std::floor(npc.position.z)),static_cast<int>(std::floor(destination.x)),static_cast<int>(std::floor(destination.z))); if(path.empty()) return false; npc.target=destination; npc.waypoints.clear(); npc.waypoints.reserve(path.size()); for(const TileCoord& tile:path){const float x=static_cast<float>(tile.x)+0.5f; const float z=static_cast<float>(tile.z)+0.5f; npc.waypoints.push_back({x,world.GetHeightAt(x,z),z});} npc.waypointIndex=path.size()>1?1:0; return true;}; if(wantsHome&&!npc.insideHome&&!npc.returningHome){npc.returningHome=setDestination(homeDoor); if(!npc.returningHome) npc.waitTime=0.8f;} else if(!wantsHome&&npc.insideHome){npc.insideHome=false; npc.position=homeDoor; npc.target=homeDoor; npc.waypoints.clear(); npc.waypointIndex=0; npc.returningHome=false; npc.waitTime=0.4f;} if(npc.role==VillageNpcRole::Blacksmith){npc.walking=false;} else if(npc.insideHome){npc.walking=false;} else{if(npc.waypointIndex<npc.waypoints.size()){const Vector3 waypoint=npc.waypoints[npc.waypointIndex]; const float dx=waypoint.x-npc.position.x; const float dz=waypoint.z-npc.position.z; const float distance=std::sqrt(dx*dx+dz*dz); const float step=1.25f*deltaTime; if(distance<=std::max(step,0.04f)){npc.position=waypoint; ++npc.waypointIndex; npc.walking=false; if(npc.waypointIndex>=npc.waypoints.size()){npc.waypoints.clear(); npc.waypointIndex=0; if(npc.returningHome){npc.insideHome=true; npc.returningHome=false;} else{std::uniform_real_distribution<float> waitDist(1.5f,4.0f); npc.waitTime=waitDist(NpcRng());}}} else{npc.position.x+=dx/distance*step; npc.position.z+=dz/distance*step; npc.position.y=world.GetHeightAt(npc.position.x,npc.position.z); npc.facing=std::atan2(dx,dz)*RAD2DEG; npc.walking=true;}} else{npc.walking=false; npc.waitTime=std::max(0.0f,npc.waitTime-deltaTime); if(!wantsHome&&npc.waitTime<=0.0f&&npc.wanderRadius>0.5f){std::uniform_real_distribution<float> angleDist(0.0f,2.0f*3.14159265f); std::uniform_real_distribution<float> radiusDist(1.0f,npc.wanderRadius); bool found=false; for(int attempt=0;attempt<8;++attempt){const float angle=angleDist(NpcRng()); const float r=radiusDist(NpcRng()); const Vector3 dest{npc.spawnPos.x+std::cos(angle)*r,0.0f,npc.spawnPos.z+std::sin(angle)*r}; if(setDestination(dest)){found=true; break;}} if(!found) npc.waitTime=1.5f;} else if(wantsHome&&!npc.returningHome){npc.returningHome=setDestination(homeDoor);}}} if(npc.model&&npc.animations&&npc.animationCount>=1){const bool isWorking=!night&&(npc.role==VillageNpcRole::Blacksmith||npc.role==VillageNpcRole::Farmer); int clip=0; if(npc.walking&&npc.animationCount>=2){clip=1;} clip=std::clamp(clip,0,npc.animationCount-1); if(npc.appliedAnimation!=clip) npc.animationTime=0.0f; npc.animationTime+=deltaTime; const float duration=isWorking?1.0f:(clip==1?1.0f:2.4f); const ModelAnimation& animation=npc.animations[clip]; int frame=static_cast<int>(std::fmod(npc.animationTime,duration)/duration*animation.frameCount); frame=std::clamp(frame,0,animation.frameCount-1); if(npc.appliedAnimation!=clip||npc.appliedFrame!=frame){UpdateModelAnimation(*npc.model,animation,frame); npc.appliedAnimation=clip; npc.appliedFrame=frame;}} if(npc.walking) npc.waitTime=0.0f;}}
+void Village::Update(const World& world, NavigationSystem& navigation, Vector3 playerPosition, float deltaTime, float timeOfDay){int pathsThisFrame=0;m_highlightTimer=std::max(0.0f,m_highlightTimer-deltaTime); if(m_highlightTimer==0.0f) m_highlightedBuilding=-1; const bool night=timeOfDay<0.18f||timeOfDay>0.82f; const float simulationDistance=(world.GetRenderRadius()+2.0f)*world.GetConfig().chunkSize*world.GetConfig().tileSize; const float simulationDistanceSquared=simulationDistance*simulationDistance; for(VillageNpc& npc:m_npcs){const float playerDx=npc.position.x-playerPosition.x; const float playerDz=npc.position.z-playerPosition.z; if(playerDx*playerDx+playerDz*playerDz>simulationDistanceSquared) continue; const Vector3 homeDoor=npc.homeBuilding>=0&&npc.homeBuilding<static_cast<int>(m_buildings.size())?DoorPosition(m_buildings[static_cast<std::size_t>(npc.homeBuilding)]):m_center; npc.position.y=world.GetHeightAt(npc.position.x,npc.position.z); const bool daytimeIndoor=npc.role==VillageNpcRole::Mayor||npc.role==VillageNpcRole::Cleric||(npc.role==VillageNpcRole::Innkeeper&&timeOfDay>=0.48f&&timeOfDay<0.66f); const bool wantsHome=night||daytimeIndoor; const auto setDestination=[&](Vector3 destination){if(pathsThisFrame>=4) return false; ++pathsThisFrame;std::vector<Vector3> othersPos; othersPos.reserve(m_npcs.size()); for(const VillageNpc& other:m_npcs){if(&other!=&npc) othersPos.push_back(other.position);} navigation.SetOccupiedTiles(othersPos); const std::vector<TileCoord> path=navigation.FindPath(static_cast<int>(std::floor(npc.position.x)),static_cast<int>(std::floor(npc.position.z)),static_cast<int>(std::floor(destination.x)),static_cast<int>(std::floor(destination.z))); if(path.empty()) return false; npc.target=destination; npc.waypoints.clear(); npc.waypoints.reserve(path.size()); for(const TileCoord& tile:path){const float x=static_cast<float>(tile.x)+0.5f; const float z=static_cast<float>(tile.z)+0.5f; npc.waypoints.push_back({x,world.GetHeightAt(x,z),z});} npc.waypointIndex=path.size()>1?1:0; return true;}; if(wantsHome&&!npc.insideHome&&!npc.returningHome){npc.returningHome=setDestination(homeDoor); if(!npc.returningHome) npc.waitTime=0.8f;} else if(!wantsHome&&npc.insideHome){npc.insideHome=false; npc.position=homeDoor; npc.target=homeDoor; npc.waypoints.clear(); npc.waypointIndex=0; npc.returningHome=false; npc.waitTime=0.4f;} if(npc.role==VillageNpcRole::Blacksmith){npc.walking=false;} else if(npc.insideHome){npc.walking=false;} else{if(npc.waypointIndex<npc.waypoints.size()){const Vector3 waypoint=npc.waypoints[npc.waypointIndex]; const float dx=waypoint.x-npc.position.x; const float dz=waypoint.z-npc.position.z; const float distance=std::sqrt(dx*dx+dz*dz); const float step=1.25f*deltaTime; if(distance<=std::max(step,0.04f)){npc.position=waypoint; ++npc.waypointIndex; npc.walking=false; if(npc.waypointIndex>=npc.waypoints.size()){npc.waypoints.clear(); npc.waypointIndex=0; if(npc.returningHome){npc.insideHome=true; npc.returningHome=false;} else{std::uniform_real_distribution<float> waitDist(1.5f,4.0f); npc.waitTime=waitDist(NpcRng());}}} else{npc.position.x+=dx/distance*step; npc.position.z+=dz/distance*step; npc.position.y=world.GetHeightAt(npc.position.x,npc.position.z); npc.facing=std::atan2(dx,dz)*RAD2DEG; npc.walking=true;}} else{npc.walking=false; npc.waitTime=std::max(0.0f,npc.waitTime-deltaTime); if(!wantsHome&&npc.waitTime<=0.0f&&npc.wanderRadius>0.5f){std::uniform_real_distribution<float> angleDist(0.0f,2.0f*3.14159265f); std::uniform_real_distribution<float> radiusDist(1.0f,npc.wanderRadius); bool found=false; for(int attempt=0;attempt<8;++attempt){const float angle=angleDist(NpcRng()); const float r=radiusDist(NpcRng()); const Vector3 dest{npc.spawnPos.x+std::cos(angle)*r,0.0f,npc.spawnPos.z+std::sin(angle)*r}; if(setDestination(dest)){found=true; break;}} if(!found) npc.waitTime=1.5f;} else if(wantsHome&&!npc.returningHome){npc.returningHome=setDestination(homeDoor);}}} if(npc.visual.Ready()){ npc.visual.Update(deltaTime,npc.walking,npc.walking?1.25f*deltaTime:0.0f); } else if(npc.model&&npc.animations&&npc.animationCount>=1){const bool isWorking=!night&&(npc.role==VillageNpcRole::Blacksmith||npc.role==VillageNpcRole::Farmer); int clip=0; if(npc.walking&&npc.animationCount>=2){clip=1;} clip=std::clamp(clip,0,npc.animationCount-1); if(npc.appliedAnimation!=clip) npc.animationTime=0.0f; npc.animationTime+=deltaTime; const float duration=isWorking?1.0f:(clip==1?1.0f:2.4f); const ModelAnimation& animation=npc.animations[clip]; int frame=static_cast<int>(std::fmod(npc.animationTime,duration)/duration*animation.frameCount); frame=std::clamp(frame,0,animation.frameCount-1); if(npc.appliedAnimation!=clip||npc.appliedFrame!=frame){UpdateModelAnimation(*npc.model,animation,frame); npc.appliedAnimation=clip; npc.appliedFrame=frame;}} if(npc.walking) npc.waitTime=0.0f;}}
 
 
+
+bool Village::SiteForRegion(const World& world, int regionX, int regionZ, Vector3& outSite) {
+    const auto site = FindVillageSiteForRegion(world, regionX, regionZ);
+    if (!site) return false;
+    outSite = *site;
+    return true;
+}
 
 Vector3 Village::FindNearestVillage(const World& world, Vector3 position) {
 
@@ -498,9 +662,12 @@ bool Village::EnsureVillagesNear(const World& world, Vector3 position) {
 
     bool addedVillage = false;
 
-    for (int regionX = centerRegionX - 2; regionX <= centerRegionX + 2; ++regionX) {
+    // Come Minecraft: le posizioni esistono dal seed, ma i villaggi
+    // si materializzano uno alla volta avvicinandosi (regioni 3x3,
+    // massimo uno per chiamata), mai 25 in un frame solo.
+    for (int regionX = centerRegionX - 1; regionX <= centerRegionX + 1 && !addedVillage; ++regionX) {
 
-        for (int regionZ = centerRegionZ - 2; regionZ <= centerRegionZ + 2; ++regionZ) {
+        for (int regionZ = centerRegionZ - 1; regionZ <= centerRegionZ + 1 && !addedVillage; ++regionZ) {
 
             const auto site = FindVillageSiteForRegion(world, regionX, regionZ);
 
@@ -667,9 +834,43 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
 
     const float roadRenderRange=(world.GetRenderRadius()+1.0f)*world.GetConfig().chunkSize*world.GetConfig().tileSize;
 
-    for(const RoadRun& run:m_roadRuns){const float endX=run.start.x+(run.alongX?run.tileCount-1.0f:0.0f); const float endZ=run.start.y+(run.alongX?0.0f:run.tileCount-1.0f); if(std::max(run.start.x,endX)<playerPosition.x-roadRenderRange||std::min(run.start.x,endX)>playerPosition.x+roadRenderRange||std::max(run.start.y,endZ)<playerPosition.z-roadRenderRange||std::min(run.start.y,endZ)>playerPosition.z+roadRenderRange) continue; int segmentLength=0; float segmentGround=0.0f; const auto flushSegment=[&](){if(segmentLength==0) return; const float offset=(segmentLength-1)*0.5f; const Vector3 position{run.start.x+(run.alongX?offset:0.0f),segmentGround+0.035f,run.start.y+(run.alongX?0.0f:offset)}; const float length=segmentLength*0.98f; DrawCube(position,run.alongX?length:0.98f,0.07f,run.alongX?0.98f:length,Color{128,116,96,255}); segmentLength=0;}; for(int tileIndex=0;tileIndex<=run.tileCount;++tileIndex){const Vector3 tile{run.start.x+(run.alongX?static_cast<float>(tileIndex):0.0f),0.0f,run.start.y+(run.alongX?0.0f:static_cast<float>(tileIndex))}; const bool visible=tileIndex<run.tileCount&&IsChunkVisible(world,tile,playerPosition)&&!world.IsWaterAt(tile.x,tile.z); const float ground=visible?world.GetHeightAt(tile.x,tile.z):0.0f; if(!visible||(segmentLength>0&&std::fabs(ground-segmentGround)>0.001f)) flushSegment(); if(visible){if(segmentLength==0) segmentGround=ground; ++segmentLength;}}}
+    // Sentieri di terra battuta tra le case: macchie irregolari
+    // sovrapposte, bordi morbidi, marroni spenti che cambiano da
+    // casella a casella. Niente lastre grigie squadrate.
+    for(const RoadRun& run:m_roadRuns){
+        for(int tileIndex=0;tileIndex<run.tileCount;++tileIndex){
+            const float tileX=run.start.x+(run.alongX?static_cast<float>(tileIndex):0.0f);
+            const float tileZ=run.start.y+(run.alongX?0.0f:static_cast<float>(tileIndex));
+            const Vector3 tile{tileX,0.0f,tileZ};
+            if(!IsChunkVisible(world,tile,playerPosition)||world.IsWaterAt(tileX,tileZ)) continue;
+            const float ground=world.GetHeightAt(tileX,tileZ);
+            const std::uint32_t h=VillageHashSeed({tileX,0.0f,tileZ},0u,0x44495254u);
+            static const Color kDirt[]={
+                {122,98,70,255},{112,88,62,255},{132,106,76,255},
+                {104,82,58,255},{118,94,68,255}};
+            // Macchia principale larga, ruotata a caso, e una seconda
+            // piu' piccola sopra: il bordo non e' mai una linea dritta.
+            const float jitterX=(static_cast<float>((h>>3)%21u)-10.0f)*0.02f;
+            const float jitterZ=(static_cast<float>((h>>8)%21u)-10.0f)*0.02f;
+            DrawLitBoxYaw({tileX+jitterX,ground+0.03f,tileZ+jitterZ},
+                          1.45f,0.05f,1.30f,
+                          static_cast<float>((h>>13)%50u)-25.0f,
+                          kDirt[h%5u]);
+            DrawLitBoxYaw({tileX-jitterZ,ground+0.055f,tileZ+jitterX},
+                          1.05f,0.05f,0.90f,
+                          static_cast<float>((h>>19)%70u)-35.0f,
+                          kDirt[(h>>4)%5u]);
+            // Sassolini e chiazze chiare qua e la'.
+            if((h>>23)%3u==0u)
+                DrawLitBoxYaw({tileX+jitterZ*1.6f,ground+0.07f,tileZ-jitterX*1.6f},
+                              0.34f,0.06f,0.28f,
+                              static_cast<float>((h>>25)%90u),
+                              Color{150,132,104,255});
+        }
+    }
 
-    for(const Instance& instance:m_instances){const float x=instance.center.x+instance.position.x; const float z=instance.center.z+instance.position.z; const Vector3 worldPosition{x,0.0f,z}; if(!IsChunkVisible(world,worldPosition,playerPosition)||world.IsWaterAt(x,z)) continue; const auto modelEntry=m_models.find(instance.asset); if(modelEntry==m_models.end()||!modelEntry->second||modelEntry->second->meshCount==0) continue; float ground=world.GetHeightAt(x,z); if(instance.buildingIndex>=0){ground=world.GetHeightAt(x,z);} const Color tint=instance.buildingIndex==m_highlightedBuilding&&m_highlightTimer>0.0f?Color{255,218,102,255}:WHITE; DrawModelEx(*modelEntry->second,{x,ground+instance.position.y,z},{0.0f,1.0f,0.0f},instance.yawDegrees,{instance.scale,instance.scale,instance.scale},tint);}
+
+    for(const Instance& instance:m_instances){const float x=instance.center.x+instance.position.x; const float z=instance.center.z+instance.position.z; const Vector3 worldPosition{x,0.0f,z}; if(!IsChunkVisible(world,worldPosition,playerPosition)||world.IsWaterAt(x,z)) continue; const auto modelEntry=m_models.find(instance.asset); if(modelEntry==m_models.end()||!modelEntry->second||modelEntry->second->meshCount==0) continue; float ground=world.GetHeightAt(x,z); if(instance.buildingIndex>=0){ground=world.GetHeightAt(x,z);} const Color tint=instance.buildingIndex==m_highlightedBuilding&&m_highlightTimer>0.0f?Color{255,218,102,255}:instance.tint; DrawModelEx(*modelEntry->second,{x,ground+instance.position.y,z},{0.0f,1.0f,0.0f},instance.yawDegrees,{instance.scale,instance.scale,instance.scale},tint);}
 
     for(const VillageNpc& npc:m_npcs){if(!npc.insideHome&&IsChunkVisible(world,npc.position,playerPosition)){Vector3 position=npc.position; position.y=world.GetHeightAt(position.x,position.z)+0.04f; DrawResident(npc,position);}}
 

@@ -1,6 +1,8 @@
 #pragma once
 #include "entities/Entity.h"
 #include "core/Items.h"
+#include "rendering/HumanoidVisual.h"
+#include <cstdint>
 #include <algorithm>
 
 enum class MobType {
@@ -43,7 +45,23 @@ public:
 
     virtual void TakeDamage(int damage) {
         m_currentHP = std::max(0, m_currentHP - damage);
+        if (damage > 0 && IsAlive()) m_visual.PlayHurt();
     }
+
+    // Aspetto umanoide (stesso human base del player, animazioni vere).
+    // Lo impostano dungeon e incontro nel bosco; gli animali non lo usano.
+    void SetupHumanVisual(AssetManager& assets, const Shader* lightingShader,
+                          MonsterKind kind, std::uint32_t seed) {
+        m_visual.Setup(assets, lightingShader, kind, seed);
+    }
+    bool HasHumanVisual() const { return m_visual.Ready(); }
+    void PlayAttackVisual() { m_visual.PlayAttack(); }
+    // Si gira verso un punto del mondo (di solito il player).
+    void FaceToward(Vector3 target);
+    // Movimento animato verso la destinazione: cammina invece di
+    // teletrasportarsi, con la clip Walk legata alla distanza.
+    void MoveToAnimated(Vector3 target, float durationSeconds);
+    BoundingBox GetBounds() const override;
 
     virtual void Heal(int amount) {
         m_currentHP = std::min(m_maxHP, m_currentHP + amount);
@@ -61,6 +79,13 @@ protected:
     int m_currentHP;
     int m_armorClass;
     Color m_color;
+    HumanoidVisual m_visual;
+    float m_targetFacing = 0.0f;
+    bool m_hasTargetFacing = false;
+    Vector3 m_moveFrom{};
+    Vector3 m_moveTo{};
+    float m_moveTimer = 0.0f;
+    float m_moveDuration = 0.0f;
     bool m_hovered = false;
     float m_despawnTimer = 0.0f;
     core::ItemId m_weaponId = core::kNoItem;

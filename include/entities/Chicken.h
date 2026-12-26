@@ -14,7 +14,7 @@ class Chicken : public Animal {
 public:
     using TileWalkFn = std::function<bool(int fromX, int fromZ, int toX, int toZ, float& outY)>;
 
-    explicit Chicken(Vector3 pos, int maxHP = 15, int armorClass = 10);
+    explicit Chicken(Vector3 pos, int maxHP = 5, int armorClass = 8);
 
     void Update(float dt) override;
     void Render(const Camera3D& camera) override;

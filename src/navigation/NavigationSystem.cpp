@@ -346,6 +346,10 @@ std::vector<TileCoord> NavigationSystem::FindPath(
     const TileCoord start(startX, startZ);
     const TileCoord target(targetX, targetZ);
 
+    // Navigazione locale: niente ricerche attraverso tutto il mondo
+    // caricato. Oltre 90 caselle di distanza Manhattan, nessun percorso.
+    if (std::abs(targetX - startX) + std::abs(targetZ - startZ) > 90) return {};
+
     // Validate start.
     if (!IsWalkable(startX, startZ)) {
         std::cout
@@ -455,7 +459,10 @@ std::vector<TileCoord> NavigationSystem::FindPath(
     const int dx[] = {0, 0, 1, -1};
     const int dz[] = {1, -1, 0, 0};
 
+    int expansions = 0;
     while (!openSet.empty()) {
+        // Budget duro: un A* non deve mai congelare un frame.
+        if (++expansions > 6000) return {};
         const OpenEntry currentEntry = openSet.top();
         openSet.pop();
 

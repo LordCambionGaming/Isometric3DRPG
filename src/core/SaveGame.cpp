@@ -12,7 +12,7 @@ namespace {
 
 using Json = nlohmann::json;
 constexpr const char* kSavePath = "saves/quick_save.json";
-constexpr int kSaveVersion = 5; // v5: aggiunge il progresso delle torri dungeon
+constexpr int kSaveVersion = 6; // v6: torri open world per id + storia Stronghold
 
 Json WritePosition(Vector3 position) {
     return Json{ { "x", position.x }, { "y", position.y }, { "z", position.z } };
@@ -147,8 +147,11 @@ bool SaveGame::Write(const SaveGameData& data) {
     try {
         std::filesystem::create_directories(std::filesystem::path(kSavePath).parent_path());
         Json dungeon = Json::array();
-        for (const DungeonProgress& progress : data.dungeon) {
+        for (const auto& [towerId, progress] : data.dungeon) {
             dungeon.push_back({
+                { "region_x", progress.regionX },
+                { "region_z", progress.regionZ },
+                { "tier", progress.tier },
                 { "visited", progress.visited },
                 { "defeated_mask", progress.defeatedMask },
                 { "gate_open", progress.gateOpen },
@@ -159,6 +162,7 @@ bool SaveGame::Write(const SaveGameData& data) {
                 { "altar_looted", progress.altarLooted },
                 { "sword_taken", progress.swordTaken },
                 { "boss_defeated", progress.bossDefeated },
+                { "collapsed", progress.collapsed },
                 { "traps_revealed", progress.trapsRevealedMask },
                 { "traps_sprung", progress.trapsSprungMask }
             });
@@ -169,7 +173,28 @@ bool SaveGame::Write(const SaveGameData& data) {
             { "time_of_day", data.timeOfDay },
             { "world_seed", { { "text", data.worldSeedText }, { "value", data.worldSeedValue } } },
             { "character", WriteCharacter(data.character) },
-            { "quests", { { "village_letter", static_cast<int>(data.quests.villageLetter) } } },
+            { "quests", {
+                { "village_letter", static_cast<int>(data.quests.villageLetter) },
+                { "completed_count", data.quests.completedCount },
+                { "story", {
+                    { "chapter", data.quests.story.chapter },
+                    { "step", static_cast<int>(data.quests.story.step) },
+                    { "clues", data.quests.story.clues },
+                    { "portal_open", data.quests.story.portalOpen }
+                } },
+                { "current", {
+                    { "active", data.quests.current.active },
+                    { "kind", static_cast<int>(data.quests.current.kind) },
+                    { "cargo", data.quests.current.cargoKind },
+                    { "origin_x", data.quests.current.originX },
+                    { "origin_z", data.quests.current.originZ },
+                    { "dest_x", data.quests.current.destX },
+                    { "dest_z", data.quests.current.destZ },
+                    { "reward_gold", data.quests.current.rewardGold },
+                    { "reward_xp", data.quests.current.rewardXp },
+                    { "serial", data.quests.current.serial }
+                } }
+            } },
             { "dungeon", dungeon },
             { "test_mob", data.hasTestMob ? Json{
                 { "position", WritePosition(data.testMobPosition) },
@@ -221,16 +246,46 @@ bool SaveGame::Read(SaveGameData& data) {
             if (questStatus < static_cast<int>(QuestStatus::NotStarted) ||
                 questStatus > static_cast<int>(QuestStatus::Completed)) return false;
             loaded.quests.villageLetter = static_cast<QuestStatus>(questStatus);
+            const Json& quests = root.at("quests");
+            loaded.quests.completedCount = quests.value("completed_count", 0);
+            if (quests.contains("story") && quests.at("story").is_object()) {
+                const Json& story = quests.at("story");
+                loaded.quests.story.chapter = std::clamp(story.value("chapter", 1), 1, 99);
+                loaded.quests.story.step = static_cast<StoryStep>(
+                    std::clamp(story.value("step", 0), 0, 5));
+                loaded.quests.story.clues = std::clamp(story.value("clues", 0), 0, 4);
+                loaded.quests.story.portalOpen = story.value("portal_open", false);
+            }
+            if (quests.contains("current") && quests.at("current").is_object()) {
+                const Json& current = quests.at("current");
+                ActiveQuest& quest = loaded.quests.current;
+                quest.active = current.value("active", false);
+                quest.kind = current.value("kind", 0) == 1 ? QuestKind::Raid
+                                                           : QuestKind::Delivery;
+                quest.cargoKind = current.value("cargo", 0);
+                quest.originX = current.value("origin_x", 0.0f);
+                quest.originZ = current.value("origin_z", 0.0f);
+                quest.destX = current.value("dest_x", 0.0f);
+                quest.destZ = current.value("dest_z", 0.0f);
+                quest.rewardGold = current.value("reward_gold", 0);
+                quest.rewardXp = current.value("reward_xp", 0);
+                quest.serial = current.value("serial", 0);
+            }
         }
 
-        // Progresso torri: assente nei salvataggi vecchi, resta tutto a zero.
+        // Progresso torri per id regione. Vecchi salvataggi: array di 5
+        // senza coordinate, migrati su id speciali (il progresso resta,
+        // anche se quelle torri non esistono piu' in quel punto).
         if (root.contains("dungeon") && root.at("dungeon").is_array()) {
             const Json& dungeon = root.at("dungeon");
-            const std::size_t count = std::min(dungeon.size(), loaded.dungeon.size());
-            for (std::size_t i = 0; i < count; ++i) {
-                const Json& entry = dungeon.at(i);
+            int legacyIndex = 0;
+            for (const Json& entry : dungeon) {
                 if (!entry.is_object()) return false;
-                DungeonProgress& progress = loaded.dungeon[i];
+                DungeonProgress progress;
+                progress.regionX = entry.value("region_x", 1000000 + legacyIndex);
+                progress.regionZ = entry.value("region_z", 1000000);
+                progress.tier = std::clamp(entry.value("tier", legacyIndex), 0, 6);
+                ++legacyIndex;
                 progress.visited = entry.value("visited", false);
                 progress.defeatedMask = entry.value("defeated_mask", 0u) & 0xFFFu;
                 progress.gateOpen = entry.value("gate_open", false);
@@ -240,12 +295,10 @@ bool SaveGame::Read(SaveGameData& data) {
                 progress.altarLooted = entry.value("altar_looted", false);
                 progress.swordTaken = entry.value("sword_taken", false);
                 progress.bossDefeated = entry.value("boss_defeated", false);
+                progress.collapsed = entry.value("collapsed", false);
                 progress.trapsRevealedMask = entry.value("traps_revealed", 0u) & 0xFu;
                 progress.trapsSprungMask = entry.value("traps_sprung", 0u) & 0xFu;
                 if (!entry.contains("floors_layout")) {
-                    // Salvataggio della vecchia cripta a un livello: i bit
-                    // dei nemici non corrispondono ai piani, si riparte da
-                    // zero tenendo solo boss sconfitto, spada e altare.
                     progress.defeatedMask = progress.bossDefeated ? (1u << 11) : 0u;
                     progress.gateOpen = false;
                     progress.cryptLooted = false;
@@ -254,6 +307,11 @@ bool SaveGame::Read(SaveGameData& data) {
                     progress.trapsRevealedMask = 0;
                     progress.trapsSprungMask = 0;
                 }
+                const std::int64_t id =
+                    (static_cast<std::int64_t>(progress.regionX) << 32) ^
+                    static_cast<std::int64_t>(
+                        static_cast<std::uint32_t>(progress.regionZ));
+                loaded.dungeon[id] = progress;
             }
         }
 

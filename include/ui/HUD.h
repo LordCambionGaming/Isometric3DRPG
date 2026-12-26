@@ -1,6 +1,7 @@
 #pragma once
 
 #include <raylib.h>
+#include <string>
 #include <raymath.h>
 #include "core/Character.h"
 namespace core { class LightingSystem; }
@@ -15,7 +16,20 @@ public:
     void Render(const Player& player, const Camera3D& camera, const core::LightingSystem* lighting = nullptr);
 
     void SetEnabled(bool enabled) { m_enabled = enabled; }
+    // Ago quest sulla bussola: Game lo imposta quando c'e' una
+    // missione attiva, con meta e posizione del player per la
+    // distanza. Senza missione, niente ago.
+    void SetQuestMarker(bool active, Vector3 target, Vector3 playerPosition) {
+        m_questActive = active;
+        m_questTarget = target;
+        m_questPlayer = playerPosition;
+    }
     bool IsEnabled() const { return m_enabled; }
+    // Obiettivo storia in alto a sinistra (capitolo + passo corrente).
+    void SetObjective(std::string title, std::string text) {
+        m_objectiveTitle = std::move(title);
+        m_objectiveText = std::move(text);
+    }
 
 
   //barra vita sopra un'entità nel mondo 3D
@@ -41,6 +55,11 @@ private:
         // Orologio solare/lunare (giorno/notte) — senza numeri
     void DrawDayClock(float timeOfDay) const;
     bool m_enabled = true;
+    bool m_questActive = false;
+    std::string m_objectiveTitle;
+    std::string m_objectiveText;
+    Vector3 m_questTarget{};
+    Vector3 m_questPlayer{};
 
 
     // Stato visivo interno all'HUD (mutable perché aggiornato in Render const)

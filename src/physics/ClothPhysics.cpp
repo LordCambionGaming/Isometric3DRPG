@@ -301,9 +301,24 @@ void ClothPhysics::UpdateHairCloth(Model* hairModel, const Model* bodyModel, flo
             if (vy < minRestY) minRestY = vy;
         }
     }
-    constexpr float kPinnedDepth = 0.185f; // top 18.5cm stays anchored to the skull
-    if (maxRestY - minRestY <= kPinnedDepth + 0.02f) {
-        return; // short hairstyle (crop / side_part / tied_back): nothing hangs down to sway
+    // Ancoraggio allo scalpo vero, non alla cima dei capelli: con tagli
+    // alti (Goku, Pompadour) misurare dalla cima faceva flettere anche i
+    // lati attaccati alla testa e i capelli sembravano volare/staccarsi.
+    // La cima della testa si ricava dal corpo (maschio ~1.87, femmina ~1.74).
+    float headTopY = maxRestY;
+    if (bodyModel) {
+        float bodyMaxY = -1e30f;
+        for (int m = 0; m < bodyModel->meshCount; ++m) {
+            const Mesh& mesh = bodyModel->meshes[m];
+            if (!mesh.vertices) continue;
+            for (int vi = 0; vi < mesh.vertexCount; ++vi)
+                bodyMaxY = std::max(bodyMaxY, mesh.vertices[vi * 3 + 1]);
+        }
+        if (bodyMaxY > 0.5f) headTopY = bodyMaxY;
+    }
+    const float pinnedY = headTopY - 0.19f; // sopra questa quota: attaccato allo scalpo
+    if (minRestY > headTopY - 0.28f) {
+        return; // taglio corto: niente che pende sotto il mento, niente fisica
     }
 
     SkirtClothState& st = s_clothStates[hairModel];
@@ -352,7 +367,7 @@ void ClothPhysics::UpdateHairCloth(Model* hairModel, const Model* bodyModel, flo
                 const float bx = bv[bi * 3 + 0];
                 const float by = bv[bi * 3 + 1];
                 const float bz = bv[bi * 3 + 2];
-                if (by >= 1.12f && by <= maxRestY + 0.05f && std::fabs(bx) < 0.30f) {
+                if (by >= headTopY - 0.62f && by <= headTopY - 0.30f && std::fabs(bx) < 0.30f) {
                     upperBodyVerts.push_back(Vector3{ bx, by, bz });
                 }
             }
@@ -383,30 +398,33 @@ void ClothPhysics::UpdateHairCloth(Model* hairModel, const Model* bodyModel, flo
                 targetVerts[vi * 3 + 2] -= prev[vi].z;
             }
 
-            const float drop = maxRestY - restY;
-            if (drop < kPinnedDepth) {
+            if (restY >= pinnedY) {
                 prev[vi] = Vector3{ 0.0f, 0.0f, 0.0f };
                 continue;
             }
 
-            const float flex = std::clamp((drop - kPinnedDepth) / 0.30f, 0.0f, 1.0f);
+            const float flex = std::clamp((pinnedY - restY) / 0.30f, 0.0f, 1.0f);
             const float w = flex * flex;
 
             const float ang = std::atan2(restZ, restX);
             const float ripple = std::sin(st.time * 4.5f + ang * 2.0f + restY * 6.0f)
-                               * (0.004f + 0.010f * speedRatio) * w;
+                               * (0.002f + 0.008f * speedRatio) * w;
 
             float ox = st.swayX * w + std::cos(ang) * ripple;
             float oz = st.swayZ * w + std::sin(ang) * ripple;
-            float oy = swayMag * 0.04f * w;
+            // Gravita': le punte pendono verso il basso (prima oy era solo
+            // positivo e le sollevava: effetto capelli che volano). In
+            // movimento il vento le solleva appena, mai sopra il riposo.
+            float oy = (-0.014f + swayMag * 0.05f) * w;
+            if (oy > 0.0f) oy = 0.0f;
 
             // Body/neck/shoulder collision: push hair outward if it gets too close to skin
-            if (!upperBodyVerts.empty()) {
+            if (!upperBodyVerts.empty() && restY < headTopY - 0.32f) {
                 float curX = targetVerts[vi * 3 + 0] + ox;
                 float curY = targetVerts[vi * 3 + 1] + oy;
                 float curZ = targetVerts[vi * 3 + 2] + oz;
-                constexpr float kHairClearance = 0.022f;
-                constexpr float kInfluence     = 0.095f;
+                constexpr float kHairClearance = 0.012f;
+                constexpr float kInfluence     = 0.070f;
                 float bestPushX = 0.0f, bestPushY = 0.0f, bestPushZ = 0.0f;
                 float maxPush = 0.0f;
                 for (const Vector3& bp : upperBodyVerts) {
@@ -427,7 +445,7 @@ void ClothPhysics::UpdateHairCloth(Model* hairModel, const Model* bodyModel, flo
                             maxPush = push;
                             bestPushX = (curX / cRad) * push;
                             bestPushZ = ((curZ - 0.02f) / cRad) * push;
-                            bestPushY = (dy > 0.0f ? 0.15f : 0.0f) * push;
+                            bestPushY = 0.0f; // mai spingere in alto
                         }
                     }
                 }

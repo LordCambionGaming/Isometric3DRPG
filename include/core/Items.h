@@ -13,6 +13,11 @@ constexpr ItemId kNoItem = -1;
 
 enum class ItemCategory { Weapon, Armor, Consumable, Misc };
 
+// Rarita' degli oggetti magici D&D 5e, come nei manuali: comune,
+// non comune, raro, molto raro, leggendario. I dungeon sono il posto
+// dove si trovano quelli forti; il leggendario e' rarissimo ma possibile.
+enum class Rarity { Common, Uncommon, Rare, VeryRare, Legendary };
+
 enum class EquipSlot { None, Head, Body, Legs, Feet, RightHand, LeftHand, Quiver, AnyHand };
 
 
@@ -35,6 +40,7 @@ struct WeaponDef {
     WeaponGrip grip = WeaponGrip::OneHanded;
     bool isVersatile = false;
     DiceExpr versatileDamage{ 1, 10 };
+    int magicBonus = 0; // +N a colpire e danno (armi magiche D&D)
 };
 
 struct ItemDef {
@@ -47,6 +53,8 @@ struct ItemDef {
     const char* model = "";                      // asset .glb sotto assets/ ("" finche' non esiste)
     const char* icon = "";                       // immagine dell'inventario ("" finche' non esiste)
     int maxStack = 1;                            // massima quantita' impilabile in uno slot
+    int armorBonus = 0;                          // CA aggiunta se equipaggiato (armature)
+    Rarity rarity = Rarity::Common;
 };
 
 // Una riga della lista oggetti di chi li possiede (Character, Mob, bauli...).
@@ -57,7 +65,7 @@ struct ItemStack {
 
 // Id degli oggetti: l'ordine DEVE coincidere con la tabella in Items.cpp.
 namespace items {
-enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Count };
+enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Egg, ChickenMeat, Feather, LeatherArmor, Chainmail, PlateArmor, StrongholdFragment, Dawnblade, AegisOfDusk, StarfallBow, Count };
 }
 
 const std::vector<ItemDef>& AllItems();

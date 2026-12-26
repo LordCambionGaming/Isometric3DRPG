@@ -3,6 +3,7 @@
 #include "core/Character.h"
 #include "core/DungeonProgress.h"
 #include <array>
+#include <map>
 #include "core/QuestLog.h"
 #include "world/WorldSeed.h"
 #include <cstdint>
@@ -24,9 +25,9 @@ struct SaveGameData {
     // I vecchi salvataggi non ce l'hanno e ripartono dal mondo storico.
     std::string worldSeedText = std::to_string(worldseed::kLegacySeed);
     std::uint32_t worldSeedValue = worldseed::kLegacySeed;
-    // Progresso delle 5 torri dungeon. I vecchi salvataggi non ce l'hanno:
-    // restano tutti a zero, cioe' nessuna torre visitata o completata.
-    std::array<DungeonProgress, 5> dungeon{};
+    // Progresso torri per id (regione): open world, nessun limite.
+    // I vecchi salvataggi con 5 torri vengono migrati alla lettura.
+    std::map<std::int64_t, DungeonProgress> dungeon;
 };
 
 class SaveGame {

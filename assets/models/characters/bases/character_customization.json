@@ -114,6 +114,78 @@
         0.105,
         0.075,
         1.0
+      ],
+      "ivory": [
+        0.949,
+        0.8392,
+        0.7451,
+        1.0
+      ],
+      "pale_rose": [
+        0.9333,
+        0.7647,
+        0.7059,
+        1.0
+      ],
+      "fair_cool": [
+        0.9098,
+        0.7765,
+        0.6863,
+        1.0
+      ],
+      "golden_fair": [
+        0.8824,
+        0.7059,
+        0.5294,
+        1.0
+      ],
+      "honey": [
+        0.8039,
+        0.6078,
+        0.4118,
+        1.0
+      ],
+      "amber": [
+        0.7059,
+        0.4706,
+        0.2941,
+        1.0
+      ],
+      "warm_olive": [
+        0.6471,
+        0.4902,
+        0.3333,
+        1.0
+      ],
+      "rich_brown": [
+        0.4902,
+        0.3137,
+        0.2157,
+        1.0
+      ],
+      "ebony": [
+        0.3333,
+        0.2157,
+        0.1569,
+        1.0
+      ],
+      "deep_ebony": [
+        0.2353,
+        0.149,
+        0.1098,
+        1.0
+      ],
+      "ashen": [
+        0.7843,
+        0.7255,
+        0.6667,
+        1.0
+      ],
+      "sun_kissed": [
+        0.8431,
+        0.6275,
+        0.451,
+        1.0
       ]
     },
     "skin_details": {
@@ -228,6 +300,174 @@
           0.0465,
           1.0
         ]
+      },
+      "ivory": {
+        "areola": [
+          0.8351,
+          0.6126,
+          0.5365,
+          1.0
+        ],
+        "nipple": [
+          0.7782,
+          0.5287,
+          0.462,
+          1.0
+        ]
+      },
+      "pale_rose": {
+        "areola": [
+          0.8213,
+          0.5582,
+          0.5082,
+          1.0
+        ],
+        "nipple": [
+          0.7653,
+          0.4818,
+          0.4376,
+          1.0
+        ]
+      },
+      "fair_cool": {
+        "areola": [
+          0.8006,
+          0.5668,
+          0.4941,
+          1.0
+        ],
+        "nipple": [
+          0.746,
+          0.4892,
+          0.4255,
+          1.0
+        ]
+      },
+      "golden_fair": {
+        "areola": [
+          0.7765,
+          0.5153,
+          0.3812,
+          1.0
+        ],
+        "nipple": [
+          0.7235,
+          0.4447,
+          0.3282,
+          1.0
+        ]
+      },
+      "honey": {
+        "areola": [
+          0.7075,
+          0.4437,
+          0.2965,
+          1.0
+        ],
+        "nipple": [
+          0.6592,
+          0.3829,
+          0.2553,
+          1.0
+        ]
+      },
+      "amber": {
+        "areola": [
+          0.6212,
+          0.3435,
+          0.2118,
+          1.0
+        ],
+        "nipple": [
+          0.5788,
+          0.2965,
+          0.1824,
+          1.0
+        ]
+      },
+      "warm_olive": {
+        "areola": [
+          0.5694,
+          0.3578,
+          0.24,
+          1.0
+        ],
+        "nipple": [
+          0.5306,
+          0.3088,
+          0.2067,
+          1.0
+        ]
+      },
+      "rich_brown": {
+        "areola": [
+          0.4314,
+          0.229,
+          0.1553,
+          1.0
+        ],
+        "nipple": [
+          0.402,
+          0.1976,
+          0.1337,
+          1.0
+        ]
+      },
+      "ebony": {
+        "areola": [
+          0.2933,
+          0.1575,
+          0.1129,
+          1.0
+        ],
+        "nipple": [
+          0.2733,
+          0.1359,
+          0.0973,
+          1.0
+        ]
+      },
+      "deep_ebony": {
+        "areola": [
+          0.2071,
+          0.1088,
+          0.0791,
+          1.0
+        ],
+        "nipple": [
+          0.1929,
+          0.0939,
+          0.0681,
+          1.0
+        ]
+      },
+      "ashen": {
+        "areola": [
+          0.6902,
+          0.5296,
+          0.48,
+          1.0
+        ],
+        "nipple": [
+          0.6431,
+          0.4571,
+          0.4133,
+          1.0
+        ]
+      },
+      "sun_kissed": {
+        "areola": [
+          0.742,
+          0.458,
+          0.3247,
+          1.0
+        ],
+        "nipple": [
+          0.6914,
+          0.3953,
+          0.2796,
+          1.0
+        ]
       }
     },
     "hair": {
@@ -289,6 +529,186 @@
         0.84,
         0.77,
         0.61,
+        1.0
+      ],
+      "josuke_violet": [
+        0.149,
+        0.1255,
+        0.3608,
+        1.0
+      ],
+      "blue_black": [
+        0.0471,
+        0.0627,
+        0.1569,
+        1.0
+      ],
+      "midnight_blue": [
+        0.0941,
+        0.149,
+        0.4314,
+        1.0
+      ],
+      "royal_blue": [
+        0.1373,
+        0.3137,
+        0.7843,
+        1.0
+      ],
+      "sky_blue": [
+        0.3529,
+        0.6667,
+        0.9216,
+        1.0
+      ],
+      "ice_blue": [
+        0.6667,
+        0.8431,
+        0.9608,
+        1.0
+      ],
+      "turquoise": [
+        0.1569,
+        0.7843,
+        0.7647,
+        1.0
+      ],
+      "teal": [
+        0.0784,
+        0.5098,
+        0.5098,
+        1.0
+      ],
+      "emerald": [
+        0.098,
+        0.6275,
+        0.3529,
+        1.0
+      ],
+      "green": [
+        0.2157,
+        0.6667,
+        0.2353,
+        1.0
+      ],
+      "mint": [
+        0.5882,
+        0.902,
+        0.7059,
+        1.0
+      ],
+      "yellow": [
+        0.9608,
+        0.8235,
+        0.1961,
+        1.0
+      ],
+      "golden_yellow": [
+        0.9412,
+        0.6863,
+        0.1373,
+        1.0
+      ],
+      "orange": [
+        0.9412,
+        0.4706,
+        0.1176,
+        1.0
+      ],
+      "copper": [
+        0.7451,
+        0.3725,
+        0.1765,
+        1.0
+      ],
+      "bright_red": [
+        0.8824,
+        0.1373,
+        0.1373,
+        1.0
+      ],
+      "crimson": [
+        0.6667,
+        0.0784,
+        0.1765,
+        1.0
+      ],
+      "burgundy": [
+        0.4314,
+        0.098,
+        0.1765,
+        1.0
+      ],
+      "pink": [
+        0.9608,
+        0.5882,
+        0.7451,
+        1.0
+      ],
+      "hot_pink": [
+        0.9216,
+        0.2745,
+        0.5882,
+        1.0
+      ],
+      "pastel_pink": [
+        0.9804,
+        0.8039,
+        0.8627,
+        1.0
+      ],
+      "lavender": [
+        0.7451,
+        0.6667,
+        0.9216,
+        1.0
+      ],
+      "light_violet": [
+        0.6078,
+        0.451,
+        0.8824,
+        1.0
+      ],
+      "violet": [
+        0.4706,
+        0.2549,
+        0.7843,
+        1.0
+      ],
+      "purple": [
+        0.3725,
+        0.1569,
+        0.5882,
+        1.0
+      ],
+      "magenta": [
+        0.8235,
+        0.1765,
+        0.7059,
+        1.0
+      ],
+      "ash_brown": [
+        0.4706,
+        0.3922,
+        0.3333,
+        1.0
+      ],
+      "light_brown": [
+        0.6471,
+        0.451,
+        0.2745,
+        1.0
+      ],
+      "honey_blonde": [
+        0.8627,
+        0.6667,
+        0.3725,
+        1.0
+      ],
+      "charcoal": [
+        0.2157,
+        0.2157,
+        0.2431,
         1.0
       ]
     },
@@ -418,6 +838,54 @@
         "material_indices": {
           "hair": 0
         }
+      },
+      {
+        "id": "basic",
+        "label": "Basic",
+        "file": "hair_male_basic.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "mid_part",
+        "label": "Mid part",
+        "file": "hair_male_mid_part.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "mullet",
+        "label": "Mullet",
+        "file": "hair_male_mullet.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "wolf_cut",
+        "label": "Wolf cut",
+        "file": "hair_male_wolf_cut.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "pompadour",
+        "label": "Pompadour",
+        "file": "hair_male_pompadour.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "goku",
+        "label": "Goku",
+        "file": "hair_male_goku.glb",
+        "material_indices": {
+          "hair": 0
+        }
       }
     ],
     "female": [
@@ -449,6 +917,54 @@
         "id": "braid",
         "label": "Braid",
         "file": "hair_female_braid.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "basic",
+        "label": "Basic",
+        "file": "hair_female_basic.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "mid_part",
+        "label": "Mid part",
+        "file": "hair_female_mid_part.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "mullet",
+        "label": "Mullet",
+        "file": "hair_female_mullet.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "wolf_cut",
+        "label": "Wolf cut",
+        "file": "hair_female_wolf_cut.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "pompadour",
+        "label": "Pompadour",
+        "file": "hair_female_pompadour.glb",
+        "material_indices": {
+          "hair": 0
+        }
+      },
+      {
+        "id": "goku",
+        "label": "Goku",
+        "file": "hair_female_goku.glb",
         "material_indices": {
           "hair": 0
         }

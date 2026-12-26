@@ -216,10 +216,11 @@ void ForestEncounterState::AttackMob(Mob* mob) {
     player->StartAttack(mob->GetPosition());
     m_hasAction = false;
 
-    const int mod = (weapon.grip == core::WeaponGrip::Bow)
+    const int mod = ((weapon.grip == core::WeaponGrip::Bow)
         ? ch.Modifier(core::Ability::Dex)
-        : ch.Modifier(core::Ability::Str);
-    const core::AttackRollResult atk = combat->RollAttack(mod, mob->GetArmorClass());
+        : ch.Modifier(core::Ability::Str)) + weapon.magicBonus;
+    const core::AttackRollResult atk = combat->RollAttack(
+        mod + ch.ProficiencyBonus(), mob->GetArmorClass());
     if (atk.isHit) {
         const core::DamageRollResult dmg = combat->RollDamage(weapon.damage, mod,
             atk.resultType == core::CombatResult::CriticalSuccess);
@@ -227,6 +228,7 @@ void ForestEncounterState::AttackMob(Mob* mob) {
         m_statusText = "Colpito " + mob->GetName() + " per " + std::to_string(dmg.totalDamage) + " danni!";
         if (!mob->IsAlive()) {
             m_statusText = mob->GetName() + " sconfitto!";
+            m_game->AwardXp(40); // XP da tutto, nessuna via obbligata
         }
     } else {
         m_statusText = "Mancato " + mob->GetName() + " (Tiro " + std::to_string(atk.totalAttack) + " vs CA " + std::to_string(mob->GetArmorClass()) + ")";
@@ -250,7 +252,9 @@ void ForestEncounterState::Update(float deltaTime) {
     }
 
     for (auto& mob : m_game->GetForestEncounterMobs()) {
-        if (mob && mob->IsAlive()) mob->Update(deltaTime);
+        if (!mob || !mob->IsAlive()) continue;
+        if (mob->HasHumanVisual()) mob->FaceToward(player->GetPosition());
+        mob->Update(deltaTime);
     }
 
     if (m_turnPhase == TurnPhase::PlayerTurn) {
@@ -327,14 +331,16 @@ void ForestEncounterState::Update(float deltaTime) {
         const float advance = std::min(3.0f, dist - 1.25f);
         mPos.x += (dx / dist) * advance;
         mPos.z += (dz / dist) * advance;
-        mob->SetPosition(mPos);
+        mob->MoveToAnimated(mPos, 0.45f); // cammina, non si teletrasporta
     }
 
     const float newDist = Vector3Distance(pPos, mPos);
     if (newDist <= 1.65f) {
+        mob->FaceToward(pPos);
+        mob->PlayAttackVisual();
         core::CombatSystem* combat = m_game->GetCombatSystem();
         if (combat) {
-            const int ac = 10 + player->GetCharacter().Modifier(core::Ability::Dex);
+            const int ac = player->GetCharacter().ArmorClass();
             const core::AttackRollResult atk = combat->RollAttack(2, ac);
             if (atk.isHit) {
                 const int dmg = std::max(1, core::RollDie(4));

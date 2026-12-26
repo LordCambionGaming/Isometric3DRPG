@@ -22,6 +22,10 @@ public:
     Player();
     void Update(float deltaTime);
     void Render() const;
+    // Riapplica la posa corrente sul modello condiviso: serve dopo aver
+    // disegnato i mostri umanoidi, che usano lo stesso human base e
+    // lasciano la loro posa nei buffer skinnati.
+    void RefreshPose();
     void RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* overrideShader = nullptr) const;
     Vector3 GetPosition() const { return m_position; }
     int GetChunkX() const;

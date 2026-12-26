@@ -13,7 +13,7 @@
 
 PlayingState::PlayingState(Game* game)
     : GameState(game)
-    , m_showDebugInfo(true)
+    , m_showDebugInfo(false)
 {
     m_type = GameStateType::Playing;
 }

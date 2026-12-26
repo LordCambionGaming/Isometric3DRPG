@@ -19,6 +19,13 @@ public:
     void Unload();
 
     void UpdateTimeOfDay(float deltaTime);
+    // Storia di Dusk: il sole non sorge piu' del tutto. sunReturn va
+    // da 0 (nessuna torre conquistata, solo crepuscolo) a 1 (tutte le
+    // torri cadute, giorno vero). Lo imposta Game contando le torri.
+    void SetSunReturn(float value) {
+        m_sunReturn = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+    }
+    float GetSunReturn() const { return m_sunReturn; }
     float GetTimeOfDay() const { return m_timeOfDay; }
     void SetTimeOfDay(float time) { m_timeOfDay = time; }
     Color GetSkyColor() const;
@@ -44,6 +51,7 @@ bool m_shadowsReady = false, m_shadowsThisFrame = false;
 int m_shadowSize = 2048;
 int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexel = -1;
     float m_timeOfDay; // 0.0 to 1.0 (0.0 = midnight, 0.5 = noon)
+    float m_sunReturn = 0.0f; // 0 = crepuscolo eterno, 1 = sole tornato
     Shader m_lightingShader;
     bool m_shaderLoaded;
 
@@ -60,6 +68,8 @@ int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexe
     int m_locSunColor;
     int m_locFogColor = -1;
     int m_locFogDensity = -1;
+    int m_locFogStart = -1;
+    int m_locFogEnd = -1;
     int m_locExposure = -1;
     int m_locViewPos = -1;
     int m_locShadowStrength = -1;

@@ -73,6 +73,11 @@ public:
     void UnloadDistantChunks(Vector3 centerPosition);
     bool IsChunkLoaded(int chunkX, int chunkZ) const;
     bool IsWaterAt(float worldX, float worldZ) const;
+    // Acqua secondo il SOLO terreno generato dal seed: ignora chunk
+    // caricati, aree appiattite e strade. Serve a decidere dove stanno
+    // le strutture (torri, Stronghold) in modo identico sempre, anche
+    // se ci arrivi da un'altra direzione o in un'altra sessione.
+    bool IsTerrainWaterAt(float worldX, float worldZ) const;
     bool IsTreeAt(float worldX, float worldZ) const;
     bool IsRockAt(float worldX, float worldZ) const;
     int GetLoadedChunkCount() const { return static_cast<int>(m_chunks.size()); }

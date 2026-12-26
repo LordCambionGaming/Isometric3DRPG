@@ -922,6 +922,15 @@ void Player::RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* over
     restoreShaders(m_model, savedBody);
 }
 
+void Player::RefreshPose() {
+    if (!m_model || !m_animsValid || m_appliedClip < 0) return;
+    const int clip = m_appliedClip;
+    const float phase = m_appliedPhase;
+    const bool loop = m_appliedLoop;
+    m_appliedPhase = -999.0f; // forza la riapplicazione
+    ApplyClipPose(clip, phase, loop);
+}
+
 void Player::Render() const {
     Vector3 p = m_position; // UNICA fonte autorevole
 

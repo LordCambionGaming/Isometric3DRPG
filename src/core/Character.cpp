@@ -183,6 +183,25 @@ void Character::AddItem(ItemId id, int count) {
     }
 }
 
+int Character::CountItem(ItemId id) const {
+    int total = 0;
+    for (const ItemStack& stack : inventory)
+        if (stack.id == id) total += stack.count;
+    return total;
+}
+
+bool Character::RemoveItem(ItemId id, int count) {
+    if (count <= 0 || CountItem(id) < count) return false;
+    for (ItemStack& stack : inventory) {
+        if (stack.id != id || count <= 0) continue;
+        const int take = std::min(stack.count, count);
+        stack.count -= take;
+        count -= take;
+        if (stack.count == 0) stack.id = kNoItem;
+    }
+    return count == 0;
+}
+
 int Character::QuiverArrowCount() const {
     return equipment.quiver.id == items::Arrow ? equipment.quiver.count : 0;
 }

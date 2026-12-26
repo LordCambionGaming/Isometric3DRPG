@@ -54,6 +54,41 @@ bool OnStairStrip(int floor, int side, float x, float z) {
            z <= 3.5f && z >= -static_cast<float>(kMaxCell[static_cast<std::size_t>(floor)]) - 0.5f;
 }
 
+// Ingresso di una scala: la casella frontale ai piedi (scala che sale,
+// sud) o sul pianerottolo (scala che scende, nord).
+Vector2 StairFrontCell(int floor, int side, bool up) {
+    const int maxCell = kMaxCell[static_cast<std::size_t>(floor)];
+    return { static_cast<float>(side * (maxCell - 1)),
+             static_cast<float>(up ? 3 : -(maxCell - 1)) };
+}
+
+// Zona per usare la scala: 2 colonne x 3 righe davanti all'ingresso
+// (la colonna frontale e quella verso il centro, una riga sopra e una
+// sotto). Prima era UNA casella invisibile: lordcambion non riusciva a
+// salire al piano 2. Ora E funziona anche stando di lato vicino.
+bool NearStair(int floor, int side, bool up, float x, float z) {
+    if (side == 0) return false;
+    const Vector2 front = StairFrontCell(floor, side, up);
+    const int cx = static_cast<int>(std::round(x));
+    const int cz = static_cast<int>(std::round(z));
+    const int frontX = static_cast<int>(front.x);
+    const int frontZ = static_cast<int>(front.y);
+    const bool inColumns = cx == frontX || cx == frontX - side;
+    const bool inRows = up ? (cz >= frontZ - 1 && cz <= frontZ + 1)
+                           : (cz >= frontZ && cz <= frontZ + 2);
+    return inColumns && inRows;
+}
+
+// Il clic cade sulla scala? Tutta la striscia dei gradini piu' un margine,
+// cosi' cliccare i gradini (anche in alto) conta come clic sulla scala.
+bool ClickOnStair(int floor, int side, float x, float z) {
+    if (side == 0) return false;
+    const int maxCell = kMaxCell[static_cast<std::size_t>(floor)];
+    const float colX = static_cast<float>(side * maxCell);
+    return std::fabs(x - colX) <= 1.3f &&
+           z <= 4.0f && z >= -static_cast<float>(maxCell) - 0.6f;
+}
+
 // Prop del Dungeon Pack per piano: modello, posizione, yaw, scala, raggio
 // di collisione. Gli stessi dati guidano rendering e collisione.
 enum class PropKind { Pillar, PillarBroken, PillarMossy, Torch, Altar,
@@ -64,15 +99,15 @@ constexpr std::array<Prop, 30> kProps = {{
     // Piano terra: ingresso, bare, scheletri
     { 0, PropKind::Torch,        -2.0f,  6.0f,   0.0f, 1.1f, 0.35f },
     { 0, PropKind::Torch,         2.0f,  6.0f,   0.0f, 1.1f, 0.35f },
-    { 0, PropKind::PillarBroken, -4.0f,  3.0f,  20.0f, 1.3f, 0.55f },
-    { 0, PropKind::PillarBroken,  4.0f,  3.0f, -15.0f, 1.3f, 0.55f },
+    { 0, PropKind::PillarBroken, -3.0f,  3.0f,  20.0f, 1.3f, 0.55f },
+    { 0, PropKind::PillarBroken,  3.0f,  3.0f, -15.0f, 1.3f, 0.55f },
     { 0, PropKind::CoffinOpen,   -4.0f,  5.0f,  90.0f, 1.2f, 0.80f }, // loot
     { 0, PropKind::CoffinClosed,  5.0f, -4.0f,   0.0f, 1.2f, 0.80f },
     { 0, PropKind::PillarMossy,  -3.0f, -5.0f,   0.0f, 1.3f, 0.55f },
     { 0, PropKind::PillarMossy,   3.0f, -5.0f,   0.0f, 1.3f, 0.55f },
     // Piano 2: sala rituale dei cultisti
-    { 1, PropKind::Cauldron,     -4.0f, -4.0f,   0.0f, 1.2f, 0.70f }, // loot: cura
-    { 1, PropKind::Potion,       -3.0f, -5.0f,   0.0f, 0.7f, 0.40f },
+    { 1, PropKind::Cauldron,     -2.0f, -4.0f,   0.0f, 1.2f, 0.70f }, // loot: cura
+    { 1, PropKind::Potion,       -1.0f, -5.0f,   0.0f, 0.7f, 0.40f },
     { 1, PropKind::Pillar,       -4.0f,  4.0f,   0.0f, 1.3f, 0.55f },
     { 1, PropKind::Pillar,        0.0f, -5.0f,   0.0f, 1.3f, 0.55f },
     { 1, PropKind::CoffinClosed, -4.0f,  0.0f,  90.0f, 1.2f, 0.80f },
@@ -80,7 +115,7 @@ constexpr std::array<Prop, 30> kProps = {{
     { 1, PropKind::Torch,         2.0f,  5.0f,   0.0f, 1.1f, 0.35f },
     // Piano 3: guardie e bara dell'oro
     { 2, PropKind::CoffinOpen,    4.0f,  4.0f,  90.0f, 1.2f, 0.80f }, // loot
-    { 2, PropKind::Pillar,        4.0f, -4.0f,   0.0f, 1.3f, 0.55f },
+    { 2, PropKind::Pillar,        2.0f, -4.0f,   0.0f, 1.3f, 0.55f },
     { 2, PropKind::Pillar,       -2.0f, -5.0f,   0.0f, 1.3f, 0.55f },
     { 2, PropKind::Torch,         0.0f,  5.0f,   0.0f, 1.1f, 0.35f },
     { 2, PropKind::CoffinClosed,  4.0f,  0.0f,   0.0f, 1.2f, 0.80f },
@@ -209,7 +244,7 @@ bool IsWalkable(int floor, float x, float z, bool gateOpen) {
 // Trappole nascoste: una per piano, posto scelto dal seed tra candidati in
 // zone larghe (mai sulle scale ne' sui passaggi obbligati stretti).
 constexpr int kTrapCount = kFloors;
-std::array<Vector2, kTrapCount> TrapSpots(Game* game, int tower) {
+std::array<Vector2, kTrapCount> TrapSpots(Game* game, dungeon::TowerId tower) {
     constexpr std::array<std::array<Vector2, 4>, kFloors> candidates = {{
         {{ { -2.0f, 1.0f }, { 2.0f, -2.0f }, { 0.0f, 3.0f }, { 4.0f, 0.0f } }},
         {{ { 0.0f, 1.0f }, { -2.0f, -2.0f }, { 2.0f, 3.0f }, { -4.0f, 2.0f } }},
@@ -230,7 +265,7 @@ std::array<Vector2, kTrapCount> TrapSpots(Game* game, int tower) {
 // animata della saracinesca. Lo aggiorna DungeonState.
 int g_currentFloor = 0;
 float g_gateAnimT = -1.0f;
-int g_gateAnimTower = -1;
+dungeon::TowerId g_gateAnimTower = -1;
 
 Rectangle EndTurnButtonRect() {
     return { GetScreenWidth() - 190.0f, GetScreenHeight() - 128.0f, 166.0f, 44.0f };
@@ -238,7 +273,7 @@ Rectangle EndTurnButtonRect() {
 
 } // namespace
 
-DungeonState::DungeonState(Game* game, int towerIndex) : GameState(game), m_towerIndex(towerIndex) {
+DungeonState::DungeonState(Game* game, dungeon::TowerId towerId) : GameState(game), m_towerIndex(towerId) {
     m_type = GameStateType::Dungeon;
 }
 DungeonState::~DungeonState() = default;
@@ -272,6 +307,7 @@ void DungeonState::Enter() {
     m_pathIndex = 0;
     m_moving = false;
     m_pendingTarget = nullptr;
+    m_pendingStair = 0;
     m_turnPhase = TurnPhase::PlayerTurn;
     m_movesLeft = kMovesPerTurn;
     m_hasAction = true;
@@ -298,23 +334,23 @@ void DungeonState::SpawnEnemies() {
     // distribuita sui piani: sotto scheletri, poi cultisti, guardie, Custode.
     // Colonne: HP, CA, bonus attacco, facce dado danno, XP, oro.
     const std::array<Spawn, 12> spawns = {{
-        { "dungeon.enemy_skeleton",     0, 0, { -3.0f, 0.0f, -3.0f },  7, 11, 2, 6,  40,  8, false },
-        { "dungeon.enemy_skeleton",     0, 0, {  3.0f, 0.0f, -2.0f },  7, 11, 2, 6,  40,  8, false },
-        { "dungeon.enemy_skeleton_old", 0, 0, {  0.0f, 0.0f, -5.0f },  9, 12, 3, 6,  60, 15, false },
-        { "dungeon.enemy_cultist",      1, 1, { -3.0f, 0.0f,  0.0f },  8, 11, 2, 6,  55, 12, false },
-        { "dungeon.enemy_cultist",      1, 1, {  2.0f, 0.0f, -4.0f },  8, 11, 2, 6,  55, 12, false },
-        { "dungeon.enemy_skeleton_old", 1, 0, { -2.0f, 0.0f,  4.0f },  9, 12, 3, 6,  60, 15, false },
-        { "dungeon.enemy_guard",        2, 2, { -3.0f, 0.0f, -2.0f }, 12, 13, 3, 6,  90, 20, false },
-        { "dungeon.enemy_cultist",      2, 1, {  3.0f, 0.0f,  1.0f },  8, 11, 2, 6,  55, 12, false },
-        { "dungeon.enemy_guard",        2, 2, {  0.0f, 0.0f, -4.0f }, 12, 13, 3, 6,  90, 20, false },
-        { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f, -3.0f }, 12, 13, 3, 6,  90, 20, false },
-        { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f,  3.0f }, 12, 13, 3, 6,  90, 20, false },
-        { "dungeon.enemy_boss",         3, 3, {  3.0f, 0.0f,  0.0f }, 28, 13, 3, 8, 350,120, true  },
+        { "dungeon.enemy_skeleton",     0, 0, { -3.0f, 0.0f, -3.0f },  7, 11, 2, 6,  50,  8, false },
+        { "dungeon.enemy_skeleton",     0, 0, {  3.0f, 0.0f, -2.0f },  7, 11, 2, 6,  50,  8, false },
+        { "dungeon.enemy_skeleton_old", 0, 0, {  0.0f, 0.0f, -5.0f },  9, 12, 3, 6, 100, 15, false },
+        { "dungeon.enemy_cultist",      1, 1, { -3.0f, 0.0f,  0.0f },  8, 11, 2, 6,  50, 12, false },
+        { "dungeon.enemy_cultist",      1, 1, {  2.0f, 0.0f, -4.0f },  8, 11, 2, 6,  50, 12, false },
+        { "dungeon.enemy_skeleton_old", 1, 0, { -2.0f, 0.0f,  4.0f },  9, 12, 3, 6, 100, 15, false },
+        { "dungeon.enemy_guard",        2, 2, { -3.0f, 0.0f, -2.0f }, 12, 13, 3, 6, 100, 20, false },
+        { "dungeon.enemy_cultist",      2, 1, {  3.0f, 0.0f,  1.0f },  8, 11, 2, 6,  50, 12, false },
+        { "dungeon.enemy_guard",        2, 2, {  0.0f, 0.0f, -4.0f }, 12, 13, 3, 6, 100, 20, false },
+        { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f, -3.0f }, 12, 13, 3, 6, 100, 20, false },
+        { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f,  3.0f }, 12, 13, 3, 6, 100, 20, false },
+        { "dungeon.enemy_boss",         3, 3, {  3.0f, 0.0f,  0.0f }, 28, 13, 3, 8, 700,120, true  },
     }};
     for (std::size_t i = 0; i < spawns.size(); ++i) {
         if (progress.IsDefeated(static_cast<int>(i))) continue;
         const Spawn& s = spawns[i];
-        const int tier = std::clamp(m_towerIndex, 0, 4); // torri piu' lontane = piu' dure
+        const int tier = m_game->DungeonTowerTier(m_towerIndex); // lontano = piu' duro
         // Piccolo spostamento di spawn dal seed: stessa torre, stessi posti.
         const std::uint32_t hash = dungeon::DungeonHash(
             m_game->GetWorldSeedValue(), m_towerIndex, 0x53504157u + static_cast<std::uint32_t>(i));
@@ -324,13 +360,29 @@ void DungeonState::SpawnEnemies() {
         DungeonEnemy enemy;
         enemy.mob = std::make_unique<Enemy>(lang::Get(s.name), spawnPos,
             s.hp + tier * (s.boss ? 6 : 2), s.ac + (tier >= 3 ? 1 : 0));
-        if (s.boss) enemy.mob->SetScale(1.5f);
+        // Custode boss alto circa 3,2 m (1.8 * 1.78), fluttuante.
+        if (s.boss) enemy.mob->SetScale(1.78f);
+        // Stesso human base del player, con animazioni vere: il tipo
+        // decide pelle, capelli e vesti, il seed le variazioni.
+        if (m_game->GetAssetManager()) {
+            Shader lighting{};
+            const Shader* lightingPtr = nullptr;
+            if (m_game->GetLightingSystem()) {
+                lighting = m_game->GetLightingSystem()->GetShader();
+                lightingPtr = &lighting;
+            }
+            const MonsterKind kind = s.kind == 0 ? MonsterKind::Skeleton
+                : s.kind == 1 ? MonsterKind::Cultist
+                : s.kind == 2 ? MonsterKind::Guard : MonsterKind::Boss;
+            enemy.mob->SetupHumanVisual(*m_game->GetAssetManager(), lightingPtr,
+                                        kind, hash ^ static_cast<std::uint32_t>(m_towerIndex * 7919));
+        }
         enemy.index = static_cast<int>(i);
         enemy.floor = s.floor;
         enemy.kind = s.kind;
         enemy.attackBonus = s.bonus + (tier >= 2 ? 1 : 0);
         enemy.damageSides = s.dmgSides;
-        enemy.xpReward = s.xp + tier * 15;
+        enemy.xpReward = s.xp + s.xp * tier / 2; // torri lontane: XP da GS piu' alto
         enemy.goldReward = s.gold + tier * 10;
         enemy.isBoss = s.boss;
         m_enemies.push_back(std::move(enemy));
@@ -378,6 +430,10 @@ void DungeonState::BeginPlayerTurn() {
     m_movesLeft = kMovesPerTurn;
     m_hasAction = true;
     m_pendingTarget = nullptr;
+    if (m_pendingStair != 0) { // stavi andando alle scale: continua
+        StartStairTravel(m_pendingStair > 0);
+        return;
+    }
     SetStatus(lang::Get(CombatActive() ? "dungeon.player_turn" : "dungeon.no_enemy"), 2.0f);
 }
 
@@ -393,20 +449,20 @@ void DungeonState::BeginEnemyTurn() {
     SetStatus(lang::Get("dungeon.enemies_turn"), 1.6f);
 }
 
-void DungeonState::SetMoveTarget(float x, float z) {
-    if (m_turnPhase != TurnPhase::PlayerTurn) return;
+bool DungeonState::SetMoveTarget(float x, float z) {
+    if (m_turnPhase != TurnPhase::PlayerTurn) return false;
     Player* player = m_game->GetPlayer();
-    if (!player) return;
+    if (!player) return false;
     const bool gateOpen = m_game->GetDungeonProgress(m_towerIndex).gateOpen;
     if (CombatActive() && m_movesLeft <= 0) {
         SetStatus(lang::Get("dungeon.no_moves"), 2.0f);
-        return;
+        return false;
     }
     const auto [startX, startZ] = CellFor(player->GetPosition().x, player->GetPosition().z);
     const auto [targetX, targetZ] = CellFor(x, z);
     const float targetCX = static_cast<float>(targetX - 7);
     const float targetCZ = static_cast<float>(targetZ - 7);
-    if (!IsWalkable(m_floor, targetCX, targetCZ, gateOpen)) return;
+    if (!IsWalkable(m_floor, targetCX, targetCZ, gateOpen)) return false;
 
     // BFS sulla griglia del piano: muri, scale, prop, saracinesca chiusa e
     // nemici vivi bloccano.
@@ -452,7 +508,7 @@ void DungeonState::SetMoveTarget(float x, float z) {
             open.push(nIdx);
         }
     }
-    if (parents[static_cast<std::size_t>(targetIdx)] < 0) return;
+    if (parents[static_cast<std::size_t>(targetIdx)] < 0) return false;
 
     std::vector<int> reversed;
     for (int cur = targetIdx; cur != startIdx; cur = parents[static_cast<std::size_t>(cur)])
@@ -468,6 +524,53 @@ void DungeonState::SetMoveTarget(float x, float z) {
     m_pathIndex = 0;
     m_moving = !m_path.empty();
     if (!m_moving) player->MoveBy({}, GetFrameTime());
+    return true;
+}
+
+// Clic sulla scala: se sei gia' nella zona sali subito, altrimenti
+// cammini fino davanti ai gradini e sali da solo all'arrivo. In
+// combattimento i passi per turno possono non bastare: l'intenzione
+// resta e riparti al turno dopo, senza dover ricliccare.
+void DungeonState::StartStairTravel(bool up) {
+    Player* player = m_game->GetPlayer();
+    if (!player) return;
+    const int side = up ? kUpSide[static_cast<std::size_t>(m_floor)]
+                        : kDownSide[static_cast<std::size_t>(m_floor)];
+    if (side == 0) return;
+    const Vector3 p = player->GetPosition();
+    if (NearStair(m_floor, side, up, p.x, p.z)) {
+        m_pendingStair = 0;
+        GoToFloor(m_floor + (up ? 1 : -1), up);
+        return;
+    }
+    // Prova la casella frontale, poi le altre della zona 2x3, dalla
+    // piu' vicina: un nemico o un prop su una non blocca la salita.
+    const Vector2 front = StairFrontCell(m_floor, side, up);
+    std::array<Vector2, 6> cells{};
+    int n = 0;
+    for (int col = 0; col < 2; ++col)
+        for (int row = 0; row < 3; ++row) {
+            const float cz = up ? front.y - 1.0f + static_cast<float>(row)
+                                : front.y + static_cast<float>(row);
+            cells[static_cast<std::size_t>(n++)] =
+                { front.x - static_cast<float>(side * col), cz };
+        }
+    std::sort(cells.begin(), cells.end(), [&](Vector2 a, Vector2 b) {
+        const float da = (a.x - p.x) * (a.x - p.x) + (a.y - p.z) * (a.y - p.z);
+        const float db = (b.x - p.x) * (b.x - p.x) + (b.y - p.z) * (b.y - p.z);
+        return da < db;
+    });
+    for (const Vector2 cell : cells) {
+        if (SetMoveTarget(cell.x, cell.y)) {
+            m_pendingStair = up ? 1 : -1;
+            m_pendingTarget = nullptr;
+            SetStatus(lang::Get(up ? "dungeon.stairs_going_up"
+                                   : "dungeon.stairs_going_down"), 2.0f);
+            return;
+        }
+    }
+    m_pendingStair = 0;
+    SetStatus(lang::Get("dungeon.stairs_blocked"), 2.5f);
 }
 
 void DungeonState::AttackMob(Mob* mob) {
@@ -537,13 +640,17 @@ void DungeonState::ProcessAttackOutcome() {
                 progress.MarkDefeated(e.index);
                 if (e.isBoss) progress.bossDefeated = true;
                 core::Character& sheet = player->GetCharacterMutable();
-                sheet.xp += e.xpReward;
+                m_game->AwardXp(e.xpReward);
                 sheet.gold += e.goldReward;
                 AddLog(mob->GetName() + lang::Get("dungeon.defeated") +
                           std::to_string(e.xpReward) + lang::Get("dungeon.xp_gold") +
                           std::to_string(e.goldReward) + lang::Get("dungeon.gold_suffix"));
-                if (!FloorHasLivingEnemies(m_floor) && m_floor < 3)
-                    AddLog(lang::Get("dungeon.floor_cleared"));
+                if (!FloorHasLivingEnemies(m_floor)) {
+                    // Piano ripulito: XP che vale il tempo passato dentro.
+                    const int floorXp = 50 * (m_floor + 1);
+                    m_game->AwardXp(floorXp);
+                    if (m_floor < 3) AddLog(lang::Get("dungeon.floor_cleared"));
+                }
                 break;
             }
         }
@@ -576,6 +683,7 @@ void DungeonState::GoToFloor(int floor, bool arrivingFromBelow) {
         spawn = { static_cast<float>(side * (maxCell - 1)), 0.0f, 3.0f };
     }
     player->StopMovement(spawn);
+    m_pendingStair = 0;
     m_path.clear();
     m_pathIndex = 0;
     m_moving = false;
@@ -610,7 +718,7 @@ void DungeonState::InteractNearby() {
     // Scala che sale: ai piedi, lato sud della striscia.
     if (m_floor < 3) {
         const int side = kUpSide[static_cast<std::size_t>(m_floor)];
-        if (near(static_cast<float>(side * maxCell), 3.0f, 2.4f)) {
+        if (NearStair(m_floor, side, true, p.x, p.z)) {
             GoToFloor(m_floor + 1, true);
             return;
         }
@@ -618,8 +726,7 @@ void DungeonState::InteractNearby() {
     // Scala che scende: sul pianerottolo nord da cui sei arrivato.
     if (m_floor > 0) {
         const int side = kDownSide[static_cast<std::size_t>(m_floor)];
-        if (near(static_cast<float>(side * maxCell),
-                 -static_cast<float>(maxCell - 1), 2.4f)) {
+        if (NearStair(m_floor, side, false, p.x, p.z)) {
             GoToFloor(m_floor - 1, false);
             return;
         }
@@ -650,7 +757,7 @@ void DungeonState::InteractNearby() {
                   lang::Get(hasDagger ? "dungeon.gold_only" : "dungeon.crypt_loot_dagger"), 3.5f);
         return;
     }
-    if (m_floor == 1 && (near(-4.0f, -4.0f) || near(-3.0f, -5.0f)) &&
+    if (m_floor == 1 && (near(-2.0f, -4.0f) || near(-1.0f, -5.0f)) &&
         !progress.ritualLooted) {
         progress.ritualLooted = true;
         const int before = sheet.vitals.currentHP;
@@ -667,6 +774,45 @@ void DungeonState::InteractNearby() {
         sheet.gold += gold;
         SetStatus(lang::Get("dungeon.crypt_loot") + std::to_string(gold) +
                   lang::Get("dungeon.gold_only"), 3.5f);
+
+        // Loot con rarita' D&D 5e: comune, non comune, raro, molto raro,
+        // leggendario. Il leggendario e' rarissimo ma possibile, e le
+        // torri lontane lo rendono un po' meno impossibile.
+        {
+            const int tier = m_game->DungeonTowerTier(m_towerIndex);
+            const std::uint32_t roll = worldseed::RandomValue() % 10000u;
+            const std::uint32_t mythicChance = 80u + static_cast<std::uint32_t>(tier) * 70u; // leggendario
+            const std::uint32_t epicChance = mythicChance + 500u + static_cast<std::uint32_t>(tier) * 150u;
+            const std::uint32_t rareChance = epicChance + 2200u;
+            core::ItemId lootItem = core::kNoItem;
+            const char* rarityKey = nullptr;
+            if (roll < mythicChance) {
+                static constexpr core::ItemId kMythic[] = {
+                    core::items::Dawnblade, core::items::AegisOfDusk, core::items::StarfallBow };
+                lootItem = kMythic[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_legendary";
+            } else if (roll < epicChance) {
+                static constexpr core::ItemId kEpic[] = {
+                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe };
+                lootItem = kEpic[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_very_rare";
+            } else if (roll < rareChance) {
+                static constexpr core::ItemId kRare[] = {
+                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe };
+                lootItem = kRare[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_rare";
+            } else if (roll < rareChance + 3500u) {
+                static constexpr core::ItemId kUncommon[] = {
+                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow };
+                lootItem = kUncommon[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_uncommon";
+            }
+            if (lootItem != core::kNoItem) {
+                sheet.AddItem(lootItem);
+                const core::ItemDef* def = core::GetItem(lootItem);
+                AddLog(lang::Get(rarityKey) + (def ? def->name : ""));
+            }
+        }
         return;
     }
     if (m_floor == 3 && near(4.0f, -3.0f, 2.6f) && progress.bossDefeated &&
@@ -677,6 +823,45 @@ void DungeonState::InteractNearby() {
         sheet.gold += gold;
         SetStatus(lang::Get("dungeon.altar_loot") + std::to_string(gold) +
                   lang::Get("dungeon.altar_gold"), 3.5f);
+
+        // Loot con rarita' D&D 5e: comune, non comune, raro, molto raro,
+        // leggendario. Il leggendario e' rarissimo ma possibile, e le
+        // torri lontane lo rendono un po' meno impossibile.
+        {
+            const int tier = m_game->DungeonTowerTier(m_towerIndex);
+            const std::uint32_t roll = worldseed::RandomValue() % 10000u;
+            const std::uint32_t mythicChance = 80u + static_cast<std::uint32_t>(tier) * 70u; // leggendario
+            const std::uint32_t epicChance = mythicChance + 500u + static_cast<std::uint32_t>(tier) * 150u;
+            const std::uint32_t rareChance = epicChance + 2200u;
+            core::ItemId lootItem = core::kNoItem;
+            const char* rarityKey = nullptr;
+            if (roll < mythicChance) {
+                static constexpr core::ItemId kMythic[] = {
+                    core::items::Dawnblade, core::items::AegisOfDusk, core::items::StarfallBow };
+                lootItem = kMythic[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_legendary";
+            } else if (roll < epicChance) {
+                static constexpr core::ItemId kEpic[] = {
+                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe };
+                lootItem = kEpic[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_very_rare";
+            } else if (roll < rareChance) {
+                static constexpr core::ItemId kRare[] = {
+                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe };
+                lootItem = kRare[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_rare";
+            } else if (roll < rareChance + 3500u) {
+                static constexpr core::ItemId kUncommon[] = {
+                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow };
+                lootItem = kUncommon[worldseed::RandomValue() % 3u];
+                rarityKey = "dungeon.loot_uncommon";
+            }
+            if (lootItem != core::kNoItem) {
+                sheet.AddItem(lootItem);
+                const core::ItemDef* def = core::GetItem(lootItem);
+                AddLog(lang::Get(rarityKey) + (def ? def->name : ""));
+            }
+        }
         return;
     }
     if (m_floor == 3 && near(4.0f, 3.0f)) {
@@ -687,7 +872,7 @@ void DungeonState::InteractNearby() {
             sheet.AddItem(core::items::Longsword);
             const int swordXp = 250 + static_cast<int>(
                 dungeon::DungeonHash(m_game->GetWorldSeedValue(), m_towerIndex, 0x53574F52u) % 101u);
-            sheet.xp += swordXp;
+            m_game->AwardXp(swordXp);
             SetStatus(lang::Get("dungeon.sword_taken") + std::to_string(swordXp) +
                       lang::Get("dungeon.sword_xp"), 4.5f);
         }
@@ -739,7 +924,7 @@ void DungeonState::ProcessCheckOutcome() {
     Player* player = m_game->GetPlayer();
     if (!player) return;
     core::DungeonProgress& progress = m_game->GetDungeonProgress(m_towerIndex);
-    const int tier = std::clamp(m_towerIndex, 0, 4);
+    const int tier = m_game->DungeonTowerTier(m_towerIndex);
     const int total = roll + mod;
     auto detail = [&](const char* key) {
         return lang::Get(key) + std::to_string(roll) + (mod >= 0 ? "+" : "") +
@@ -823,7 +1008,7 @@ void DungeonState::TryStealth() {
         SetStatus(lang::Get("dungeon.stealth_wait"), 1.6f);
         return;
     }
-    const int tier = std::clamp(m_towerIndex, 0, 4);
+    const int tier = m_game->DungeonTowerTier(m_towerIndex);
     int dc = 10 + tier + m_floor;
     for (const DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
@@ -842,7 +1027,7 @@ void DungeonState::UpdateTrapsAndStealth() {
     if (!player || !player->IsAlive()) return;
     const Vector3 p = player->GetPosition();
     core::DungeonProgress& progress = m_game->GetDungeonProgress(m_towerIndex);
-    const int tier = std::clamp(m_towerIndex, 0, 4);
+    const int tier = m_game->DungeonTowerTier(m_towerIndex);
     const int dc = 12 + tier + m_floor;
     const unsigned int bit = 1u << m_floor;
     if (!(progress.trapsSprungMask & bit)) {
@@ -894,13 +1079,12 @@ std::string DungeonState::CurrentPrompt() const {
         return lang::Get("dungeon.prompt_exit");
     if (m_floor < 3) {
         const int side = kUpSide[static_cast<std::size_t>(m_floor)];
-        if (near(static_cast<float>(side * maxCell), 3.0f, 2.4f))
+        if (NearStair(m_floor, side, true, p.x, p.z))
             return lang::Get("dungeon.prompt_stairs_up");
     }
     if (m_floor > 0) {
         const int side = kDownSide[static_cast<std::size_t>(m_floor)];
-        if (near(static_cast<float>(side * maxCell),
-                 -static_cast<float>(maxCell - 1), 2.4f))
+        if (NearStair(m_floor, side, false, p.x, p.z))
             return lang::Get("dungeon.prompt_stairs_down");
     }
     if (m_floor == 3 && near(kGateX, 0.0f, 2.6f) && !progress.gateOpen) {
@@ -910,7 +1094,7 @@ std::string DungeonState::CurrentPrompt() const {
     }
     if (m_floor == 0 && near(-4.0f, 5.0f, 2.3f) && !progress.cryptLooted)
         return lang::Get("dungeon.prompt_loot");
-    if (m_floor == 1 && (near(-4.0f, -4.0f, 2.3f) || near(-3.0f, -5.0f, 2.3f)) &&
+    if (m_floor == 1 && (near(-2.0f, -4.0f, 2.3f) || near(-1.0f, -5.0f, 2.3f)) &&
         !progress.ritualLooted)
         return lang::Get("dungeon.prompt_drink");
     if (m_floor == 2 && near(4.0f, 4.0f, 2.3f) && !progress.floor3Looted)
@@ -944,8 +1128,11 @@ void DungeonState::Update(float deltaTime) {
         }
     }
     UpdateTrapsAndStealth();
-    for (DungeonEnemy& e : m_enemies)
-        if (e.floor == m_floor && e.mob && e.mob->IsAlive()) e.mob->Update(deltaTime);
+    for (DungeonEnemy& e : m_enemies) {
+        if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
+        e.mob->FaceToward(player->GetPosition()); // guardano il player
+        e.mob->Update(deltaTime);
+    }
 
     // Camera sempre centrata sul player, al centro dello schermo.
     if (Camera3DController* camera = m_game->GetCamera()) {
@@ -982,6 +1169,19 @@ void DungeonState::Update(float deltaTime) {
                 m_pathIndex = 0;
                 m_moving = false;
                 player->MoveBy({}, deltaTime);
+                if (m_pendingStair != 0) {
+                    const bool up = m_pendingStair > 0;
+                    const int side = up ? kUpSide[static_cast<std::size_t>(m_floor)]
+                                        : kDownSide[static_cast<std::size_t>(m_floor)];
+                    const Vector3 pp = player->GetPosition();
+                    if (NearStair(m_floor, side, up, pp.x, pp.z)) {
+                        m_pendingStair = 0;
+                        GoToFloor(m_floor + (up ? 1 : -1), up);
+                        return;
+                    }
+                    // Passi finiti in combattimento: si riparte al
+                    // prossimo turno (BeginPlayerTurn), intenzione salva.
+                }
                 if (m_pendingTarget && m_pendingTarget->IsAlive() && m_hasAction) {
                     Mob* target = m_pendingTarget;
                     m_pendingTarget = nullptr;
@@ -1027,12 +1227,14 @@ void DungeonState::Update(float deltaTime) {
             else if (IsWalkable(m_floor, slideZ.x, slideZ.z, gateOpen)) next = slideZ;
             else next = mPos;
         }
-        mob->SetPosition(next);
+        mob->MoveToAnimated(next, 0.45f); // cammina, non si teletrasporta
         mPos = next;
     }
     if (Vector3Distance(pPos, mPos) <= 1.65f) {
+        mob->FaceToward(pPos);
+        mob->PlayAttackVisual();
         if (core::CombatSystem* combat = m_game->GetCombatSystem()) {
-            const int ac = 10 + player->GetCharacter().Modifier(core::Ability::Dex);
+            const int ac = player->GetCharacter().ArmorClass();
             const core::AttackRollResult atk = combat->RollAttack(enemy.attackBonus, ac);
             if (atk.isHit) {
                 const int dmg = std::max(1, core::RollDie(enemy.damageSides));
@@ -1206,7 +1408,17 @@ void DungeonState::HandleInput() {
     if (floorDist <= 0.0f) return;
     const float hitX = ray.position.x + ray.direction.x * floorDist;
     const float hitZ = ray.position.z + ray.direction.z * floorDist;
-    // Clic su scale/saracinesca/loot/uscita vicino: interagisci.
+    // Clic sulle scale (tutta la striscia dei gradini): cammina li' e
+    // sali/scendi da solo. Prima il clic sui gradini non faceva niente.
+    if (m_floor < 3 && ClickOnStair(m_floor, kUpSide[static_cast<std::size_t>(m_floor)], hitX, hitZ)) {
+        StartStairTravel(true);
+        return;
+    }
+    if (m_floor > 0 && ClickOnStair(m_floor, kDownSide[static_cast<std::size_t>(m_floor)], hitX, hitZ)) {
+        StartStairTravel(false);
+        return;
+    }
+    // Clic su saracinesca/loot/uscita vicino: interagisci.
     Player* player = m_game->GetPlayer();
     if (player) {
         const int maxCell = kMaxCell[static_cast<std::size_t>(m_floor)];
@@ -1215,11 +1427,6 @@ void DungeonState::HandleInput() {
             { kGateX, 0.0f }, { -4.0f, 5.0f }, { -4.0f, -4.0f },
             { 4.0f, 4.0f }, { 4.0f, -3.0f }, { 4.0f, 3.0f }, { 0.0f, 0.0f }
         }};
-        if (m_floor < 3)
-            spots[7] = { static_cast<float>(kUpSide[static_cast<std::size_t>(m_floor)] * maxCell), 3.0f };
-        else if (m_floor > 0)
-            spots[7] = { static_cast<float>(kDownSide[static_cast<std::size_t>(m_floor)] * maxCell),
-                         -static_cast<float>(maxCell - 1) };
         for (const Vector2 spot : spots) {
             const float clickDx = hitX - spot.x, clickDz = hitZ - spot.y;
             const Vector3 p = player->GetPosition();
@@ -1232,6 +1439,7 @@ void DungeonState::HandleInput() {
         }
     }
     m_pendingTarget = nullptr;
+    m_pendingStair = 0; // clic altrove: niente piu' scale
     SetMoveTarget(hitX, hitZ);
 }
 
@@ -1239,7 +1447,7 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
     if (!game) return;
     LoadPropModels(game);
     LoadKitModels(game);
-    const int tower = game->GetActiveDungeonTower();
+    const dungeon::TowerId tower = game->GetActiveDungeonTower();
     const int floor = std::clamp(g_currentFloor, 0, kFloors - 1);
     const core::DungeonProgress& progress = game->GetDungeonProgress(tower);
     const Color accent = game->DungeonTowerColor(tower);
@@ -1366,10 +1574,11 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
         }
     }
 
-    // Scale interne: gradini veri lungo la parete, parapetto e arco in cima.
-    // Salgono verso nord; la scala che scende e' la stessa rampa vista
-    // dall'altro piano, quindi si disegna uguale.
-    auto staircase = [&](int side) {
+    // Scale interne lungo la parete, direzioni opposte e coerenti:
+    // quella che sale parte dai piedi a sud e sale verso nord; quella
+    // che scende parte dal pianerottolo a nord e scende verso sud,
+    // affondando sotto il pavimento. Non puntano mai uguale.
+    auto staircase = [&](int side, bool up) {
         if (side == 0) return;
         const float x = side * (half - 1.05f);
         const int steps = 10;
@@ -1377,20 +1586,37 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
         const float zBottom = 3.6f;
         for (int i = 0; i < steps; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(steps - 1);
-            const float z = zBottom + (zTop - zBottom) * t;
-            const float top = 0.32f + t * 2.7f;
-            Box(game, x, top * 0.5f, z, 1.7f, top, 0.78f,
-                i % 2 ? pal.wallDark : pal.wall);
-            // Parapetto a gradoni sul lato interno.
-            Box(game, x - side * 0.95f, (top + 0.55f) * 0.5f, z,
-                0.28f, top + 0.55f, 0.78f, pal.wallDark);
+            if (up) {
+                const float z = zBottom + (zTop - zBottom) * t;
+                const float top = 0.32f + t * 2.7f;
+                Box(game, x, top * 0.5f, z, 1.7f, top, 0.78f,
+                    i % 2 ? pal.wallDark : pal.wall);
+                // Parapetto a gradoni sul lato interno.
+                Box(game, x - side * 0.95f, (top + 0.55f) * 0.5f, z,
+                    0.28f, top + 0.55f, 0.78f, pal.wallDark);
+            } else {
+                // Gradini che scendono dal pianerottolo nord verso sud,
+                // sotto quota pavimento, dentro l'apertura.
+                const float z = zTop + (zBottom - zTop) * t;
+                const float top = -0.28f - t * 2.4f;
+                Box(game, x, top - 0.14f, z, 1.7f, 0.28f, 0.78f,
+                    i % 2 ? pal.wallDark : pal.wall);
+                // Muretto sul lato interno dell'apertura.
+                Box(game, x - side * 0.95f, 0.28f, z,
+                    0.28f, 0.56f, 0.78f, pal.wallDark);
+            }
         }
-        // Arco in cima alla rampa con chiave col colore della torre.
+        if (!up) {
+            // Fondo scuro dell'apertura, sotto i gradini che scendono.
+            Box(game, x, -1.6f, (zTop + zBottom) * 0.5f, 1.7f, 0.2f,
+                zBottom - zTop, Color{ 18, 16, 20, 255 });
+        }
+        // Arco all'ingresso nord della rampa, chiave col colore torre.
         Box(game, x, 3.45f, zTop - 0.2f, 2.1f, 0.4f, 0.6f, pal.wallDark);
         Box(game, x, 3.2f, zTop - 0.2f, 0.4f, 0.35f, 0.65f, accent);
     };
-    staircase(kUpSide[static_cast<std::size_t>(floor)]);
-    staircase(kDownSide[static_cast<std::size_t>(floor)]);
+    staircase(kUpSide[static_cast<std::size_t>(floor)], true);
+    staircase(kDownSide[static_cast<std::size_t>(floor)], false);
 
     // Cima: parete divisoria continua + vera saracinesca. Niente pannelli
     // laterali del vecchio modello: solo sbarre verticali, traversi e punte
@@ -1430,6 +1656,26 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
             DrawSphere({ kGateX - 0.7f, 1.9f, 0.0f }, 0.2f,
                        progress.LowerFloorsCleared() ? Color{ 120, 235, 140, 255 }
                                                      : Color{ 235, 80, 80, 255 });
+    }
+
+    // Zona per usare le scale: piastrelle dorate pulsanti davanti
+    // all'ingresso, cosi' si capisce dove stare e che si puo' salire.
+    {
+        const float pulse = 0.35f + 0.25f * std::sin(static_cast<float>(GetTime()) * 4.0f);
+        const Color gold = Fade(Color{ 255, 200, 80, 255 }, pulse);
+        auto drawZone = [&](int side, bool up) {
+            if (side == 0) return;
+            const Vector2 front = StairFrontCell(floor, side, up);
+            for (int col = 0; col < 2; ++col)
+                for (int row = 0; row < 3; ++row) {
+                    const float cz = up ? front.y - 1.0f + static_cast<float>(row)
+                                        : front.y + static_cast<float>(row);
+                    Box(game, front.x - static_cast<float>(side * col), 0.05f, cz,
+                        0.92f, 0.06f, 0.92f, gold);
+                }
+        };
+        if (floor < 3) drawZone(kUpSide[static_cast<std::size_t>(floor)], true);
+        if (floor > 0) drawZone(kDownSide[static_cast<std::size_t>(floor)], false);
     }
 
     // Evidenzia cella sotto il mouse.
@@ -1497,28 +1743,10 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
 }
 
 void DungeonState::RenderEnemies(const Camera3D& camera) {
-    (void)camera;
+    // Mostri sullo stesso human base del player: posa e colori per
+    // nemico, applicati e disegnati uno alla volta (modello condiviso).
     for (const DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
-        const Vector3 p = e.mob->GetPosition();
-        const float scale = e.isBoss ? 1.55f : 1.0f;
-        Color body = Color{ 120, 40, 48, 255 };                 // scheletri
-        if (e.kind == 1) body = Color{ 86, 52, 130, 255 };      // cultisti
-        if (e.kind == 2) body = Color{ 52, 50, 64, 255 };       // guardie
-        if (e.isBoss) body = Color{ 28, 24, 38, 255 };
-        DrawCylinder(p, 0.40f * scale, 0.34f * scale, 1.15f * scale, 8, body);
-        DrawSphere({ p.x, p.y + 1.38f * scale, p.z }, 0.27f * scale,
-                   Color{ 226, 216, 196, 255 }); // teschio
-        const Color eyes = e.isBoss ? Color{ 255, 60, 70, 255 } : Color{ 255, 170, 60, 255 };
-        DrawSphere({ p.x - 0.10f * scale, p.y + 1.42f * scale, p.z + 0.22f * scale }, 0.045f * scale, eyes);
-        DrawSphere({ p.x + 0.10f * scale, p.y + 1.42f * scale, p.z + 0.22f * scale }, 0.045f * scale, eyes);
-        if (e.isBoss) {
-            // Corona di punte del Custode.
-            for (int i = 0; i < 5; ++i) {
-                const float a = i * (2.0f * PI / 5.0f);
-                DrawCube({ p.x + std::sin(a) * 0.30f, p.y + 2.05f, p.z + std::cos(a) * 0.30f },
-                         0.12f, 0.42f, 0.12f, Color{ 212, 175, 90, 255 });
-            }
-        }
+        e.mob->Render(camera);
     }
 }

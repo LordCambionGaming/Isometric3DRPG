@@ -16,7 +16,7 @@ public:
     bool IsDebugInfoVisible() const { return m_showDebugInfo; }
 
 private:
-    bool m_showDebugInfo = true;
+    bool m_showDebugInfo = false;
     core::CombatRoll m_lastRoll{};
     float m_rollTimer = 0.0f;
 };

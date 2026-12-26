@@ -1171,6 +1171,12 @@ bool World::IsWaterAt(float worldX, float worldZ) const {
     if (IsRoadTile(wx, wz)) return false;
     return m_terrainGenerator->GenerateHeightLevel(wx, wz) < TerrainGenerator::SEA_LEVEL;
 }
+bool World::IsTerrainWaterAt(float worldX, float worldZ) const {
+    if (!m_terrainGenerator) return false;
+    const int wx = static_cast<int>(std::floor(worldX / m_config.tileSize));
+    const int wz = static_cast<int>(std::floor(worldZ / m_config.tileSize));
+    return m_terrainGenerator->GenerateHeightLevel(wx, wz) < TerrainGenerator::SEA_LEVEL;
+}
 bool World::IsTreeAt(float worldX, float worldZ) const {
     int chunkX, chunkZ, localX, localZ;
     WorldToChunk(worldX, worldZ, chunkX, chunkZ, localX, localZ);

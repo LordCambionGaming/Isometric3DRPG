@@ -1,6 +1,7 @@
 #include "entities/Mob.h"
 #include "core/Localization.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 
 Mob::Mob(std::string name, MobType type, Vector3 pos, int maxHP, int armorClass)
@@ -12,14 +13,69 @@ Mob::Mob(std::string name, MobType type, Vector3 pos, int maxHP, int armorClass)
     , m_color(GRAY)
 {}
 
+void Mob::FaceToward(Vector3 target) {
+    const float dx = target.x - m_position.x;
+    const float dz = target.z - m_position.z;
+    if (dx * dx + dz * dz < 1e-6f) return;
+    m_targetFacing = std::atan2(dx, dz) * RAD2DEG;
+    m_hasTargetFacing = true;
+}
+
+void Mob::MoveToAnimated(Vector3 target, float durationSeconds) {
+    m_moveFrom = m_position;
+    m_moveTo = target;
+    m_moveTimer = 0.0f;
+    m_moveDuration = std::max(0.05f, durationSeconds);
+    FaceToward(target);
+}
+
+BoundingBox Mob::GetBounds() const {
+    // Altezza umana (1.8 m, il Custode di piu'): hover e click sul corpo.
+    const float h = m_visual.Ready() ? 1.8f * m_scale : 1.2f;
+    return { { m_position.x - 0.4f, m_position.y,        m_position.z - 0.4f },
+             { m_position.x + 0.4f, m_position.y + h,    m_position.z + 0.4f } };
+}
+
 void Mob::Update(float dt) {
     if (!IsAlive()) return;
+
+    // Movimento animato: interpola la posizione e misura la distanza
+    // percorsa, cosi' la clip Walk avanza coi piedi sul terreno.
+    float movedDistance = 0.0f;
+    bool moving = false;
+    if (m_moveDuration > 0.0f && m_moveTimer < m_moveDuration) {
+        const Vector3 before = m_position;
+        m_moveTimer = std::min(m_moveDuration, m_moveTimer + dt);
+        const float t = m_moveTimer / m_moveDuration;
+        const float eased = t * t * (3.0f - 2.0f * t); // smoothstep
+        m_position = Vector3Lerp(m_moveFrom, m_moveTo, eased);
+        movedDistance = Vector3Distance(before, m_position);
+        moving = m_moveTimer < m_moveDuration;
+        if (!moving) m_position = m_moveTo;
+    }
+
+    // Rotazione morbida verso la direzione voluta.
+    if (m_hasTargetFacing) {
+        float diff = std::fmod(m_targetFacing - m_facing + 540.0f, 360.0f) - 180.0f;
+        const float maxStep = 360.0f * dt;
+        if (std::fabs(diff) <= maxStep) m_facing = m_targetFacing;
+        else m_facing += (diff > 0.0f) ? maxStep : -maxStep;
+    }
+
+    if (m_visual.Ready()) {
+        m_visual.Update(dt, moving, movedDistance);
+        return;
+    }
     Entity::Update(dt);
 }
 
 void Mob::Render(const Camera3D& camera) {
     if (!IsAlive()) return;
 
+    if (m_visual.Ready()) {
+        m_visual.Render(m_position, m_facing, m_scale);
+        return;
+    }
     if (m_model && m_model->meshCount > 0) {
         Entity::Render(camera);
         return;
@@ -36,7 +92,8 @@ void Mob::RenderOverlay(const Camera3D& camera) {
     const bool showBar = m_hovered || m_currentHP < m_maxHP;
     if (!showBar) return;
 
-    const Vector3 barPos = { m_position.x, m_position.y + 1.5f, m_position.z };
+    const float headY = m_visual.Ready() ? 1.95f * m_scale : 1.5f;
+    const Vector3 barPos = { m_position.x, m_position.y + headY, m_position.z };
     const Vector2 screenPos = GetWorldToScreen(barPos, camera);
 
     if (screenPos.x > 0 && screenPos.x < GetScreenWidth() &&

@@ -61,12 +61,28 @@ const std::vector<ItemDef>& AllItems() {
         MakeWeapon(items::Longbow,    "longbow",    "Longbow",    { 1, 8 }, 12.0f, WeaponGrip::Bow,        "models/items/longbow.glb"),
         ItemDef{ items::Arrow, "arrow", "Arrow", ItemCategory::Misc, EquipSlot::Quiver, {}, "models/items/arrow.glb", "", 99 },
         ItemDef{ items::Quiver, "quiver", "Quiver", ItemCategory::Misc, EquipSlot::None, {}, "models/items/quiver.glb", "", 1 },
-        ItemDef{ items::MedievalDress, "medieval_dress", "Medieval Dress", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/female/medieval_outfit_02/female_dress_body_detailed_rigged.glb", "", 1 },
-        ItemDef{ items::MedievalShorts, "medieval_shorts", "Linen Shorts", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/female/medieval_outfit_02/female_shorts_under_skirt_detailed_rigged.glb", "", 1 },
+        ItemDef{ items::MedievalDress, "medieval_dress", "Medieval Dress", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/female/medieval_outfit_02/female_dress_body_detailed_rigged.glb", "", 1, 1 },
+        ItemDef{ items::MedievalShorts, "medieval_shorts", "Linen Shorts", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/female/medieval_outfit_02/female_shorts_under_skirt_detailed_rigged.glb", "", 1, 1 },
         ItemDef{ items::MedievalBoots, "medieval_boots", "Leather Boots", ItemCategory::Armor, EquipSlot::Feet, {}, "models/equipment/female/medieval_outfit_02/female_leather_boots_detailed_rigged.glb", "", 1 },
-        ItemDef{ items::MedievalTunic, "medieval_tunic", "Medieval Tunic", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/male/medieval_outfit_01/male_tunic_body_rigged.glb", "", 1 },
-        ItemDef{ items::MedievalTrousers, "medieval_trousers", "Medieval Trousers", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/male/medieval_outfit_01/male_trousers_legs_rigged.glb", "", 1 },
+        ItemDef{ items::MedievalTunic, "medieval_tunic", "Medieval Tunic", ItemCategory::Armor, EquipSlot::Body, {}, "models/equipment/male/medieval_outfit_01/male_tunic_body_rigged.glb", "", 1, 1 },
+        ItemDef{ items::MedievalTrousers, "medieval_trousers", "Medieval Trousers", ItemCategory::Armor, EquipSlot::Legs, {}, "models/equipment/male/medieval_outfit_01/male_trousers_legs_rigged.glb", "", 1, 1 },
         ItemDef{ items::MaleLeatherBoots, "male_leather_boots", "Leather Boots", ItemCategory::Armor, EquipSlot::Feet, {}, "models/equipment/male/medieval_outfit_01/male_leather_boots_rigged.glb", "", 1 },
+        // Bottino delle galline: si vende alla locanda.
+        ItemDef{ items::Egg, "egg", "Egg", ItemCategory::Consumable, EquipSlot::None, {}, "", "", 99 },
+        ItemDef{ items::ChickenMeat, "chicken_meat", "Chicken Meat", ItemCategory::Consumable, EquipSlot::None, {}, "", "", 99 },
+        ItemDef{ items::Feather, "feather", "Feather", ItemCategory::Misc, EquipSlot::None, {}, "", "", 99 },
+        // Armature vere da trovare in giro (torri, loot): cambiano la CA.
+        ItemDef{ items::LeatherArmor, "leather_armor", "Leather Armor", ItemCategory::Armor, EquipSlot::Body, {}, "", "", 1, 2, Rarity::Uncommon },
+        ItemDef{ items::Chainmail, "chainmail", "Chainmail", ItemCategory::Armor, EquipSlot::Body, {}, "", "", 1, 4, Rarity::Rare },
+        ItemDef{ items::PlateArmor, "plate_armor", "Plate Armor", ItemCategory::Armor, EquipSlot::Body, {}, "", "", 1, 6, Rarity::VeryRare },
+        // Frammento dello Stronghold: indizio/chiave della storia principale.
+        ItemDef{ items::StrongholdFragment, "stronghold_fragment", "Stronghold Fragment", ItemCategory::Misc, EquipSlot::None, {}, "", "", 99 },
+        // Leggendari D&D: drop rarissimi dei dungeon, forti e riconoscibili.
+        [] { ItemDef d = MakeWeapon(items::Dawnblade, "dawnblade", "Dawnblade, Sword of the First Morning", { 2, 8 }, 1.5f, WeaponGrip::OneHanded, "models/items/longsword.glb");
+             d.weapon.magicBonus = 3; d.rarity = Rarity::Legendary; return d; }(),
+        ItemDef{ items::AegisOfDusk, "aegis_of_dusk", "Aegis of Dusk", ItemCategory::Armor, EquipSlot::Body, {}, "", "", 1, 9, Rarity::Legendary },
+        [] { ItemDef d = MakeWeapon(items::StarfallBow, "starfall_bow", "Starfall Bow", { 2, 6 }, 12.0f, WeaponGrip::Bow, "models/items/bow.glb");
+             d.weapon.magicBonus = 3; d.rarity = Rarity::Legendary; return d; }(),
     };
     return table;
 }

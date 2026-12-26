@@ -7,6 +7,7 @@
 #include "states/PlayingState.h"
 #include "states/VillageInteriorState.h"
 #include <array>
+#include <cmath>
 #include <memory>
 #include <raylib.h>
 
@@ -90,6 +91,27 @@ std::vector<VillageInteractionState::Choice> VillageInteractionState::Choices() 
             for (const Offer& offer : kSmithOffers) addOffer(offer);
         } else {
             for (const Offer& offer : kInnOffers) addOffer(offer);
+            // Il locandiere compra il bottino delle galline.
+            if (const Player* player = m_game->GetPlayer()) {
+                const core::Character& sheet = player->GetCharacter();
+                const std::array<Offer, 3> sellOffers = {{
+                    { core::items::Egg, 1, 2 },
+                    { core::items::ChickenMeat, 1, 4 },
+                    { core::items::Feather, 1, 1 }
+                }};
+                for (std::size_t i = 0; i < sellOffers.size(); ++i) {
+                    const Offer& offer = sellOffers[i];
+                    const int owned = sheet.CountItem(offer.item);
+                    if (owned <= 0) continue;
+                    const core::ItemDef* item = core::GetItem(offer.item);
+                    if (!item) continue;
+                    choices.push_back({
+                        { lang::Get("trade.sell") + " " + lang::ItemName(item->key) +
+                              " (" + std::to_string(owned) + ")",
+                          std::to_string(offer.price) + " " + lang::Get("currency.gold") },
+                        Action::Buy, 100 + static_cast<int>(i) });
+                }
+            }
         }
         choices.push_back({ { lang::Get("settings.back"), "" }, Action::Back });
         return choices;
@@ -106,26 +128,23 @@ std::vector<VillageInteractionState::Choice> VillageInteractionState::Choices() 
 
 void VillageInteractionState::HandleQuest() {
     core::QuestLog& quests = m_game->GetQuestLog();
-    if (m_npc.role == VillageNpcRole::Mayor) {
-        if (quests.villageLetter == core::QuestStatus::NotStarted) {
-            quests.villageLetter = core::QuestStatus::Accepted;
-            m_messageKey = "quest.accepted";
-        } else if (quests.villageLetter == core::QuestStatus::Accepted) {
-            m_messageKey = "quest.active";
-        } else {
-            m_messageKey = "quest.completed";
-        }
+    // Consegna riuscita: sei nel villaggio di arrivo e parli con chi
+    // comanda o col chierico. Oro e XP arrivano subito.
+    if (quests.current.active && m_game->CompleteQuestAt(m_npc.villageCenter)) {
+        m_messageKey = "quest.delivery_done";
         return;
     }
-
-    if (quests.villageLetter == core::QuestStatus::Accepted) {
-        quests.villageLetter = core::QuestStatus::Completed;
-        if (Player* player = m_game->GetPlayer()) player->GetCharacterMutable().gold += 30;
-        m_messageKey = "quest.reward";
-    } else if (quests.villageLetter == core::QuestStatus::Completed) {
-        m_messageKey = "quest.completed";
+    if (quests.current.active) {
+        // Missione gia' in corso: ti ricorda carico e ricompensa.
+        // La meta la segna l'ago dorato sulla bussola.
+        m_messageKey = "quest.delivery_active";
+        return;
+    }
+    // Nuova consegna random verso un altro villaggio della fazione.
+    if (m_game->StartDeliveryQuest(m_npc.villageCenter)) {
+        m_messageKey = "quest.delivery_accepted";
     } else {
-        m_messageKey = "quest.no_letter";
+        m_messageKey = "quest.delivery_none";
     }
 }
 
@@ -162,6 +181,25 @@ void VillageInteractionState::SelectChoice(int index) {
             }
             break;
         case Action::Buy: {
+            // Vendita bottino alla locanda (payload 100+).
+            if (choice.payload >= 100 && m_npc.role == VillageNpcRole::Innkeeper) {
+                const std::array<Offer, 3> sellOffers = {{
+                    { core::items::Egg, 1, 2 },
+                    { core::items::ChickenMeat, 1, 4 },
+                    { core::items::Feather, 1, 1 }
+                }};
+                Player* seller = m_game->GetPlayer();
+                const int index = choice.payload - 100;
+                if (seller && index >= 0 &&
+                    index < static_cast<int>(sellOffers.size())) {
+                    core::Character& sheet = seller->GetCharacterMutable();
+                    if (sheet.RemoveItem(sellOffers[static_cast<std::size_t>(index)].item, 1)) {
+                        sheet.gold += sellOffers[static_cast<std::size_t>(index)].price;
+                        m_messageKey = "trade.sold";
+                    }
+                }
+                break;
+            }
             const Offer* offer = nullptr;
             if (m_npc.role == VillageNpcRole::Blacksmith && choice.payload >= 0 &&
                 choice.payload < static_cast<int>(kSmithOffers.size())) {
@@ -194,6 +232,17 @@ void VillageInteractionState::Render() {
     std::string subtitle = lang::Get("village.role." + RoleKey());
     if (m_page == Page::Talk || m_page == Page::Quest) {
         subtitle = lang::Get(m_messageKey);
+        const core::ActiveQuest& quest = m_game->GetQuestLog().current;
+        if (m_page == Page::Quest && quest.active) {
+            const std::string cargo =
+                lang::Get("quest.cargo." + std::to_string(quest.cargoKind));
+            const float dx = quest.destX - m_npc.villageCenter.x;
+            const float dz = quest.destZ - m_npc.villageCenter.z;
+            const int dist = static_cast<int>(std::sqrt(dx * dx + dz * dz) + 0.5f);
+            subtitle += std::string(" ") + TextFormat(lang::Get("quest.delivery_detail").c_str(),
+                                         cargo.c_str(), dist,
+                                         quest.rewardGold, quest.rewardXp);
+        }
     } else if (m_page == Page::Trade) {
         if (const Player* player = m_game->GetPlayer()) {
             subtitle = TextFormat(lang::Get("currency.balance").c_str(), player->GetCharacter().gold);
@@ -201,7 +250,8 @@ void VillageInteractionState::Render() {
         }
     }
 
-    ui::menu::Draw(lang::Get(m_npc.id).c_str(), subtitle.c_str(), items, m_selected);
+    ui::menu::Draw(m_npc.name.empty() ? lang::Get(m_npc.id).c_str() : m_npc.name.c_str(),
+                   subtitle.c_str(), items, m_selected);
 }
 
 void VillageInteractionState::HandleInput() {

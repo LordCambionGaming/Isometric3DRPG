@@ -62,12 +62,8 @@ void DrawCubeYaw(Game* game, Vector3 center, float width, float height, float de
 
 } // namespace
 
-const TowerDef& Tower(int index) {
-    return kTowers[static_cast<std::size_t>(std::clamp(index, 0, TowerCount() - 1))];
-}
-
-void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cleared) {
-    (void)Tower(index); // il colore accento torna con lo stendardo fisico
+void RenderTower(Game* game, Vector3 base, float yawDegrees, int variant, bool collapsed) {
+    (void)variant; // i dettagli per-torre arrivano con lo stendardo fisico
     const float yaw = yawDegrees * DEG2RAD;
     const float cosY = std::cos(yaw), sinY = std::sin(yaw);
     // Coordinate locali alla torre: +Z e' il fronte con il portone.
@@ -92,23 +88,31 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cle
     constexpr Floor kFloors[4] = {
         { 2.25f, 8.6f }, { 10.25f, 7.8f }, { 18.25f, 7.0f }, { 26.25f, 6.2f },
     };
+    // Torre crollata: i piani alti sono caduti, resta un moncone
+    // irregolare. Altezze per piano quando collapsed e' vero.
+    constexpr float kRuinedHeight[4] = { 8.0f, 8.0f, 4.6f, 0.0f };
     for (int f = 0; f < 4; ++f) {
         const Floor& floor = kFloors[f];
+        const float floorHeight = collapsed ? kRuinedHeight[f] : 8.0f;
+        if (floorHeight <= 0.0f) continue;
         const float shade = 1.0f - f * 0.04f;
         const Color wall{ static_cast<unsigned char>(stone.r * shade),
                           static_cast<unsigned char>(stone.g * shade),
                           static_cast<unsigned char>(stone.b * shade), 255 };
-        box(0.0f, floor.y + 4.0f, 0.0f, floor.width, 8.0f, floor.width, wall);
+        box(0.0f, floor.y + floorHeight * 0.5f, 0.0f, floor.width, floorHeight, floor.width, wall);
         // Pilastri d'angolo scuri su tutti e quattro gli angoli.
         for (int sx = -1; sx <= 1; sx += 2)
             for (int sz = -1; sz <= 1; sz += 2)
-                box(sx * (floor.width / 2 - 0.45f), floor.y + 4.0f,
-                    sz * (floor.width / 2 - 0.45f), 1.3f, 8.0f, 1.3f, stoneDark);
-        // Cornice sporgente a chiusura di ogni piano.
-        box(0.0f, floor.y + 8.0f, 0.0f, floor.width + 0.9f, 0.7f,
-            floor.width + 0.9f, stoneDark);
+                box(sx * (floor.width / 2 - 0.45f), floor.y + floorHeight * 0.5f,
+                    sz * (floor.width / 2 - 0.45f), 1.3f, floorHeight, 1.3f, stoneDark);
+        // Cornice sporgente a chiusura di ogni piano (non sul
+        // moncone crollato: li' il bordo resta spezzato).
+        if (!collapsed || f < 2)
+            box(0.0f, floor.y + floorHeight, 0.0f, floor.width + 0.9f, 0.7f,
+                floor.width + 0.9f, stoneDark);
         // Feritoie scure quasi spente, fronte e fianco. La luce vera
         // arrivera' dal sistema di luci animate, qui niente fiamme finte.
+        if (collapsed && f >= 2) continue;
         const float wy = floor.y + 5.75f;
         const Color slit{ 70, 48, 28, 255 };
         box(-2.2f, wy, floor.width / 2 + 0.14f, 0.55f, 1.3f, 0.2f, slit);
@@ -120,15 +124,27 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cle
     }
 
     // Merli quadrati simmetrici su tutto il perimetro, nessuno mancante.
+    if (collapsed) {
+        // Monconi spezzati in cima al piano rimasto e macerie ovunque:
+        // la torre e' caduta e si vede da lontano.
+        const float stubY = 18.25f + 4.6f;
+        box(-2.6f, stubY + 0.8f, -2.6f, 1.6f, 1.6f, 1.6f, stone);
+        box(2.4f, stubY + 0.5f, -2.8f, 1.4f, 1.0f, 1.4f, stoneDark);
+        box(2.8f, stubY + 1.1f, 2.2f, 1.5f, 2.2f, 1.5f, stone);
+        box(-2.8f, stubY + 0.4f, 2.6f, 1.3f, 0.8f, 1.3f, stoneDark);
+        box(0.2f, stubY + 0.35f, 0.4f, 2.2f, 0.7f, 1.8f, stoneDark);
+    }
     constexpr float kTopY = 34.25f;
     constexpr float kHalf = 3.1f;
     constexpr float kMerlonPos[5] = { -kHalf, -kHalf / 2, 0.0f, kHalf / 2, kHalf };
-    for (float x : kMerlonPos)
-        for (int sz = -1; sz <= 1; sz += 2)
-            box(x, kTopY + 0.7f, sz * kHalf, 1.0f, 1.4f, 1.0f, stone);
-    for (int i = 1; i < 4; ++i)
-        for (int sx = -1; sx <= 1; sx += 2)
-            box(sx * kHalf, kTopY + 0.7f, kMerlonPos[i], 1.0f, 1.4f, 1.0f, stone);
+    if (!collapsed) {
+        for (float x : kMerlonPos)
+            for (int sz = -1; sz <= 1; sz += 2)
+                box(x, kTopY + 0.7f, sz * kHalf, 1.0f, 1.4f, 1.0f, stone);
+        for (int i = 1; i < 4; ++i)
+            for (int sx = -1; sx <= 1; sx += 2)
+                box(sx * kHalf, kTopY + 0.7f, kMerlonPos[i], 1.0f, 1.4f, 1.0f, stone);
+    }
 
     // Portone a due ante in legno, a misura d'uomo ma imponente:
     // largo 2.8, alto 3.6 sopra la soglia del pianerottolo (quota 2.25).
@@ -185,7 +201,7 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cle
 
     // Macerie alla base, sempre uguali per la stessa torre.
     for (int i = 0; i < 8; ++i) {
-        const float a = (i * 2.39996f) + index * 0.7f;
+        const float a = (i * 2.39996f) + variant * 0.7f;
         const float r = 6.8f + (i % 3) * 1.0f;
         const float s = 0.6f + (i % 4) * 0.25f;
         float rx = std::sin(a) * r;
@@ -194,8 +210,26 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cle
         box(rx, s * 0.5f, rz, s, s, s, stoneDark);
     }
 
+    if (collapsed) {
+        // Macerie che seppelliscono portone e scalinata: da qui non
+        // si entra piu', e si capisce al primo sguardo.
+        box(0.0f, kSill + 1.1f, 5.1f, 4.6f, 2.2f, 1.8f, stoneDark);
+        box(-1.4f, kSill + 2.4f, 4.9f, 1.8f, 1.2f, 1.4f, stone);
+        box(1.5f, kSill + 2.2f, 5.2f, 1.5f, 0.9f, 1.2f, stoneDark);
+        box(0.3f, 1.0f, 7.2f, 3.6f, 2.0f, 2.0f, stoneDark);
+        box(-1.2f, 0.6f, 9.0f, 2.4f, 1.2f, 1.6f, stone);
+        box(1.6f, 0.45f, 10.2f, 1.8f, 0.9f, 1.4f, stoneDark);
+        for (int i = 0; i < 10; ++i) {
+            const float a = i * 2.39996f + variant * 1.3f;
+            const float r = 6.2f + (i % 4) * 1.1f;
+            const float s = 0.8f + (i % 3) * 0.45f;
+            box(std::sin(a) * r, s * 0.5f, std::cos(a) * r, s, s, s,
+                i % 2 ? stone : stoneDark);
+        }
+    }
+
     // Colonne rotte del nostro Dungeon Pack ai lati dell'ingresso.
-    // Se la torre e' ripulita compare anche la spada nella roccia.
+    // Se la torre e' caduta resta la spada nella roccia come segno.
     TowerModels& models = Models(game);
     auto drawProp = [&](Model* model, float x, float z, float propYaw, float scale) {
         if (model && model->meshCount > 0) {
@@ -205,7 +239,7 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int index, bool cle
     };
     drawProp(models.pillarBroken, -5.8f, 3.4f, 25.0f, 2.2f);
     drawProp(models.pillarBroken, 5.8f, 2.6f, -20.0f, 2.2f);
-    if (cleared) drawProp(models.sword, 3.6f, 6.2f, 0.0f, 1.6f);
+    if (collapsed) drawProp(models.sword, 3.6f, 6.2f, 0.0f, 1.6f);
 }
 
 } // namespace dungeon

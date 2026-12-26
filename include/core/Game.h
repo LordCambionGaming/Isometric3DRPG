@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -14,6 +16,7 @@
 #include "core/QuestLog.h"
 #include "core/SaveGame.h"
 #include "world/WorldSeed.h"
+#include "world/DungeonTowers.h"
 #include <entities/Mob.h>
 #include "ui/HUD.h"
 #include "ui/InteractionMenu.h"
@@ -44,6 +47,7 @@ public:
     void StartNewGameLoading(const core::Character& character, const std::string& seedText);
     void SetupPlayerVisuals();
     void AdvanceSessionLoading(float deltaTime);
+    void AdvanceSessionLoadingStep(float deltaTime);
     float GetLoadingProgress() const;
     const std::string& GetLoadingMessage() const { return m_loadingMessage; }
     bool SaveGame();
@@ -53,28 +57,41 @@ public:
     const std::string& GetWorldSeedText() const { return m_worldSeedText; }
     unsigned int GetWorldSeedValue() const { return m_worldSeedValue; }
     core::QuestLog& GetQuestLog() { return m_questLog; }
+    // Missioni: consegna random verso un altro villaggio, ricompensa
+    // in oro e XP in base alla distanza. La bussola punta alla meta.
+    bool StartDeliveryQuest(Vector3 originVillage);
+    bool CompleteQuestAt(Vector3 villageCenter);
+    // Torri conquistate (crollate): missioni secondarie per loot/XP.
+    int ConqueredTowerCount() const;
+    // XP con level up visibile: toast a schermo quando sali di livello.
+    void AwardXp(int amount);
+    // Lo Stronghold: unico, lontano e nascosto, dal seed. Il portale
+    // si apre con tutti i frammenti e porta al mondo infernale.
+    Vector3 StrongholdPosition();
+    bool NearStrongholdPortal(Vector3 pos);
+    void TryOpenStrongholdPortal();
     void EnterVillageBuilding(int buildingIndex);
     void ExitVillageBuilding();
     void EnterForestEncounter();
     void ExitForestEncounter(bool forwardShortcut);
     bool IsInForestEncounter() const { return m_inForestEncounter; }
-    // Torri dungeon: ingresso dal mondo, uscita, progresso per torre.
-    void EnterDungeon(int towerIndex);
+    // Torri dungeon open world: identita' = coordinate della regione.
+    // Generazione tipo Minecraft: le posizioni esistono dal seed,
+    // le strutture si materializzano solo vicino al giocatore
+    // (UpdateStructureStreaming, una per frame al massimo).
+    void UpdateStructureStreaming(Vector3 around);
+    void EnterDungeon(dungeon::TowerId towerId);
     void ExitDungeon();
-    bool IsInDungeon() const { return m_activeDungeonTower >= 0; }
-    int GetActiveDungeonTower() const { return m_activeDungeonTower; }
-    core::DungeonProgress& GetDungeonProgress(int towerIndex) {
-        return m_dungeonProgress[static_cast<std::size_t>(std::clamp(towerIndex, 0, 4))];
-    }
-    std::string DungeonTowerName(int towerIndex) const;
-    Color DungeonTowerColor(int towerIndex) const;
-    Vector3 DungeonEntrancePosition(int towerIndex);
-    // Orientamento della torre: sempre a squadra con la griglia (0/90/180/270),
-    // col portone rivolto verso il villaggio. Mai storta.
-    float DungeonTowerYaw(int towerIndex);
-    // Punto davanti al portone: l'unico da cui si entra nel dungeon.
-    Vector3 DungeonDoorPosition(int towerIndex);
-    bool NearDungeonDoor(int towerIndex, Vector3 pos);
+    bool IsInDungeon() const { return m_inDungeon; }
+    dungeon::TowerId GetActiveDungeonTower() const { return m_activeDungeonTower; }
+    core::DungeonProgress& GetDungeonProgress(dungeon::TowerId towerId);
+    std::string DungeonTowerName(dungeon::TowerId towerId) const;
+    Color DungeonTowerColor(dungeon::TowerId towerId) const;
+    int DungeonTowerTier(dungeon::TowerId towerId);
+    Vector3 DungeonEntrancePosition(dungeon::TowerId towerId);
+    float DungeonTowerYaw(dungeon::TowerId towerId);
+    Vector3 DungeonDoorPosition(dungeon::TowerId towerId);
+    bool NearDungeonDoor(dungeon::TowerId towerId, Vector3 pos);
     std::vector<std::unique_ptr<Mob>>& GetForestEncounterMobs() { return m_forestMobs; }
     void Run();
     void Shutdown();
@@ -173,18 +190,43 @@ private:
     bool m_inForestEncounter = false;
     Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
     std::vector<std::unique_ptr<Mob>> m_forestMobs;
-    // Progresso permanente delle 5 torri e loro posizioni (dal seed,
-    // calcolate una volta per sessione alla prima richiesta).
-    std::array<core::DungeonProgress, 5> m_dungeonProgress{};
-    std::array<Vector3, 5> m_dungeonEntrances{};
-    bool m_dungeonEntrancesReady = false;
-    int m_activeDungeonTower = -1;
+    // Torri MATERIALIZZATE (il giocatore si e' avvicinato): solo queste
+    // esistono davvero nel mondo, con terreno appiattito, ostacolo
+    // stradale e sentiero. Non si potano: sono poche (una per regione
+    // visitata) e tenerle garantisce che la torre resti identica.
+    // Il progresso permanente per id si salva nel quick save; le
+    // posizioni NON si salvano, si ricalcolano dal seed.
+    std::map<dungeon::TowerId, dungeon::TowerInstance> m_towers;
+    std::map<dungeon::TowerId, core::DungeonProgress> m_dungeonProgress;
+    bool m_inDungeon = false;
+    dungeon::TowerId m_activeDungeonTower = 0;
+    // Stronghold: la posizione (sito) si risolve dal seed una volta e
+    // resta in cache per bussola/indizi; la struttura si materializza
+    // (terreno appiattito, ostacolo, sentiero) solo da vicino.
+    bool m_strongholdSiteReady = false;
+    bool m_strongholdMaterialized = false;
+    bool m_strongholdPathAdded = false;
+    Vector3 m_strongholdPos{};
+    std::string m_toastText;      // messaggio temporaneo (level up, indizi)
+    float m_toastTimer = 0.0f;
+    float m_exploreDistance = 0.0f; // metri percorsi: XP esplorazione
+    Vector3 m_lastExplorePos{};
+    bool m_exploreReady = false;
+    // Materializza una singola torre (chiamata solo da vicino o
+    // entrando nel dungeon) e risolve il sito dello Stronghold.
+    void MaterializeTower(dungeon::TowerId towerId);
+    void ResolveStrongholdSite();
+    void MaterializeStronghold();
+    void UpdateStory(); // avanza il capitolo quando le condizioni ci sono
+    void GrantStrongholdClue(); // frammento/indizio da missioni e torri
+    void RenderStronghold(); // fortezza nascosta + portale (asset hell dopo)
     std::vector<std::unique_ptr<Chicken>> m_wildChickens;
     float m_chickenSpawnTimer = 4.0f;
     unsigned int m_chickenSpawnRng = 0xC0FFEE42u;
 
     std::unique_ptr<Chicken> CreateChicken(Vector3 pos, float facingDeg);
     void UpdateWildChickenSpawner(float dt);
+    void GrantChickenDrop(); // bottino gallina: carne, piume, a volte uovo
     std::size_t CountAliveAnimals() const;
     std::size_t CountAliveEnemies() const;
 

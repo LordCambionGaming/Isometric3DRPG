@@ -61,7 +61,8 @@ struct Equipment {
 struct CharacterAppearance {
     Gender gender = Gender::Male;
     std::string name = "Hero";
-    std::string hairStyle = "crop";      // male: crop, side_part, medium, tied_back | female: ponytail, bob, long, braid
+    std::string hairStyle = "crop";      // male: crop, side_part, medium, tied_back, basic, mid_part, mullet, wolf_cut, pompadour, goku
+    // female: ponytail, bob, long, braid, basic, mid_part, mullet, wolf_cut, pompadour, goku
     int skinColorIndex = 1;              // indice nella palette skin
     int hairColorIndex = 0;              // indice nella palette hair
 };
@@ -106,6 +107,44 @@ struct Character {
         return (max > 0) ? static_cast<float>(vitals.currentHP) / static_cast<float>(max) : 0.0f;
     }
 
+    // Progressione D&D vera: soglie XP 5e, bonus competenza, CA da
+    // equipaggiamento. GainXp sale di livello e cura l'aumento di HP;
+    // ogni 4 livelli +1 alla caratteristica principale della classe.
+    static int XpForLevel(int lvl) {
+        static constexpr int kTable[] = {0,0,300,900,2700,6500,14000,23000,34000,48000,64000,
+            85000,100000,120000,140000,165000,195000,225000,265000,305000,355000};
+        if (lvl <= 1) return 0;
+        if (lvl > 20) return kTable[20] + (lvl - 20) * 50000;
+        return kTable[lvl];
+    }
+    int ProficiencyBonus() const { return 2 + (std::max(1, level) - 1) / 4; }
+    int ArmorClass() const {
+        int ac = 10 + Modifier(Ability::Dex);
+        for (ItemId id : {equipment.head, equipment.body, equipment.legs, equipment.feet}) {
+            const ItemDef* def = GetItem(id);
+            if (def) ac += def->armorBonus;
+        }
+        return ac;
+    }
+    // Ritorna quanti livelli hai guadagnato con questi XP.
+    int GainXp(int amount) {
+        if (amount <= 0) return 0;
+        xp += amount;
+        int gained = 0;
+        while (xp >= XpForLevel(level + 1)) {
+            const int hpBefore = MaxHP();
+            ++level;
+            ++gained;
+            if (level % 4 == 0) {
+                const Ability primary = characterClass == CharacterClass::Ranger ||
+                    characterClass == CharacterClass::Rogue ? Ability::Dex : Ability::Str;
+                int& score = abilities[static_cast<std::size_t>(primary)];
+                if (score < 20) ++score;
+            }
+            vitals.currentHP += MaxHP() - hpBefore; // i nuovi HP arrivano pieni
+        }
+        return gained;
+    }
     int Score(Ability a) const { return abilities[static_cast<std::size_t>(a)]; }
     int Modifier(Ability a) const { return AbilityModifier(Score(a)); }
     int QuiverArrowCount() const;
@@ -115,6 +154,8 @@ struct Character {
     bool CanEquip(ItemId id, EquipSlot slot) const;
     WeaponDef ActiveWeapon() const;
     void AddItem(ItemId id, int count = 1);
+    int CountItem(ItemId id) const;
+    bool RemoveItem(ItemId id, int count = 1);
     bool RemoveQuiverArrow();
 };
 

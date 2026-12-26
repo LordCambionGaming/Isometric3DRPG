@@ -42,7 +42,8 @@ int WeaponAbilityModifier(const Game* game) {
     const Player* p = game ? game->GetPlayer() : nullptr;
     if (!p) return 0;
     const core::Ability a = (CurrentWeapon(game).range > 2.0f) ? core::Ability::Dex : core::Ability::Str;
-    return p->GetCharacter().Modifier(a);
+    return p->GetCharacter().Modifier(a) + p->GetCharacter().ProficiencyBonus() +
+           CurrentWeapon(game).magicBonus;
 }
 
 constexpr int   kMaxPoolDice    = 8;      // oltre, i dadi si tirano col vecchio percorso semplice
@@ -194,7 +195,7 @@ void DiceRollState::BeginPool(const core::DiceExpr& pool) {
 void DiceRollState::FinishDamage() {
     core::CombatSystem* cs = m_game ? m_game->GetCombatSystem() : nullptr;
     if (cs) {
-        m_damageResult = cs->ResolveDamage(CurrentWeapon(m_game).damage, m_poolValues, WeaponAbilityModifier(m_game));
+        m_damageResult = cs->ResolveDamage(CurrentWeapon(m_game).damage, m_poolValues, WeaponAbilityModifier(m_game) - (m_game->GetPlayer() ? m_game->GetPlayer()->GetCharacter().ProficiencyBonus() : 0));
         m_damageRolled = true;
     }
     m_combatDone = true;
@@ -296,7 +297,7 @@ void DiceRollState::Exit() {
             const core::DiceExpr pool = DamagePool();
             std::vector<int> dice = (m_phase == Phase::Damage) ? m_poolValues : std::vector<int>{};
             while ((int)dice.size() < pool.count) dice.push_back(core::RollDie(pool.sides));
-            m_damageResult = cs->ResolveDamage(CurrentWeapon(m_game).damage, dice, WeaponAbilityModifier(m_game));
+            m_damageResult = cs->ResolveDamage(CurrentWeapon(m_game).damage, dice, WeaponAbilityModifier(m_game) - (m_game->GetPlayer() ? m_game->GetPlayer()->GetCharacter().ProficiencyBonus() : 0));
             m_damageRolled = true;
         }
     }

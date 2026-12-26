@@ -30,17 +30,29 @@ const HairStyleDef kMaleHairStyles[] = {
     { "crop", "Crop" },
     { "side_part", "Side part" },
     { "medium", "Medium" },
-    { "tied_back", "Tied back" }
+    { "tied_back", "Tied back" },
+    { "basic", "Basic" },
+    { "mid_part", "Mid part" },
+    { "mullet", "Mullet" },
+    { "wolf_cut", "Wolf cut" },
+    { "pompadour", "Pompadour" },
+    { "goku", "Goku" }
 };
-constexpr int kMaleHairStyleCount = 4;
+constexpr int kMaleHairStyleCount = 10;
 
 const HairStyleDef kFemaleHairStyles[] = {
     { "ponytail", "Ponytail" },
     { "bob", "Bob" },
     { "long", "Long" },
-    { "braid", "Braid" }
+    { "braid", "Braid" },
+    { "basic", "Basic" },
+    { "mid_part", "Mid part" },
+    { "mullet", "Mullet" },
+    { "wolf_cut", "Wolf cut" },
+    { "pompadour", "Pompadour" },
+    { "goku", "Goku" }
 };
-constexpr int kFemaleHairStyleCount = 4;
+constexpr int kFemaleHairStyleCount = 10;
 
 struct PaletteColorDef {
     const char* name;
@@ -55,9 +67,21 @@ const PaletteColorDef kSkinPalette[] = {
     { "Olive",       { (unsigned char)(0.47f * 255), (unsigned char)(0.31f * 255), (unsigned char)(0.20f * 255), 255 } },
     { "Brown",       { (unsigned char)(0.38f * 255), (unsigned char)(0.23f * 255), (unsigned char)(0.16f * 255), 255 } },
     { "Deep Brown",  { (unsigned char)(0.30f * 255), (unsigned char)(0.18f * 255), (unsigned char)(0.13f * 255), 255 } },
-    { "Dark",        { (unsigned char)(0.19f * 255), (unsigned char)(0.105f * 255), (unsigned char)(0.075f * 255), 255 } }
+    { "Dark",        { (unsigned char)(0.19f * 255), (unsigned char)(0.105f * 255), (unsigned char)(0.075f * 255), 255 } },
+    { "Ivory", { 242, 214, 190, 255 } },
+    { "Pale Rose", { 238, 195, 180, 255 } },
+    { "Fair Cool", { 232, 198, 175, 255 } },
+    { "Golden Fair", { 225, 180, 135, 255 } },
+    { "Honey", { 205, 155, 105, 255 } },
+    { "Amber", { 180, 120, 75, 255 } },
+    { "Warm Olive", { 165, 125, 85, 255 } },
+    { "Rich Brown", { 125, 80, 55, 255 } },
+    { "Ebony", { 85, 55, 40, 255 } },
+    { "Deep Ebony", { 60, 38, 28, 255 } },
+    { "Ashen", { 200, 185, 170, 255 } },
+    { "Sun Kissed", { 215, 160, 115, 255 } }
 };
-constexpr int kSkinPaletteCount = 8;
+constexpr int kSkinPaletteCount = 20;
 
 const PaletteColorDef kHairPalette[] = {
     { "Black",       { (unsigned char)(0.025f * 255), (unsigned char)(0.018f * 255), (unsigned char)(0.016f * 255), 255 } },
@@ -69,9 +93,39 @@ const PaletteColorDef kHairPalette[] = {
     { "Auburn",      { (unsigned char)(0.48f * 255),  (unsigned char)(0.075f * 255), (unsigned char)(0.025f * 255), 255 } },
     { "Silver",      { (unsigned char)(0.48f * 255),  (unsigned char)(0.500f * 255), (unsigned char)(0.550f * 255), 255 } },
     { "White",       { (unsigned char)(0.86f * 255),  (unsigned char)(0.860f * 255), (unsigned char)(0.880f * 255), 255 } },
-    { "Platinum",    { (unsigned char)(0.84f * 255),  (unsigned char)(0.770f * 255), (unsigned char)(0.610f * 255), 255 } }
+    { "Platinum",    { (unsigned char)(0.84f * 255),  (unsigned char)(0.770f * 255), (unsigned char)(0.610f * 255), 255 } },
+    { "Josuke Violet", { 38, 32, 92, 255 } },
+    { "Blue Black", { 12, 16, 40, 255 } },
+    { "Midnight Blue", { 24, 38, 110, 255 } },
+    { "Royal Blue", { 35, 80, 200, 255 } },
+    { "Sky Blue", { 90, 170, 235, 255 } },
+    { "Ice Blue", { 170, 215, 245, 255 } },
+    { "Turquoise", { 40, 200, 195, 255 } },
+    { "Teal", { 20, 130, 130, 255 } },
+    { "Emerald", { 25, 160, 90, 255 } },
+    { "Green", { 55, 170, 60, 255 } },
+    { "Mint", { 150, 230, 180, 255 } },
+    { "Yellow", { 245, 210, 50, 255 } },
+    { "Golden Yellow", { 240, 175, 35, 255 } },
+    { "Orange", { 240, 120, 30, 255 } },
+    { "Copper", { 190, 95, 45, 255 } },
+    { "Bright Red", { 225, 35, 35, 255 } },
+    { "Crimson", { 170, 20, 45, 255 } },
+    { "Burgundy", { 110, 25, 45, 255 } },
+    { "Pink", { 245, 150, 190, 255 } },
+    { "Hot Pink", { 235, 70, 150, 255 } },
+    { "Pastel Pink", { 250, 205, 220, 255 } },
+    { "Lavender", { 190, 170, 235, 255 } },
+    { "Light Violet", { 155, 115, 225, 255 } },
+    { "Violet", { 120, 65, 200, 255 } },
+    { "Purple", { 95, 40, 150, 255 } },
+    { "Magenta", { 210, 45, 180, 255 } },
+    { "Ash Brown", { 120, 100, 85, 255 } },
+    { "Light Brown", { 165, 115, 70, 255 } },
+    { "Honey Blonde", { 220, 170, 95, 255 } },
+    { "Charcoal", { 55, 55, 62, 255 } }
 };
-constexpr int kHairPaletteCount = 10;
+constexpr int kHairPaletteCount = 40;
 
 void DrawLabel(const Font& font, const char* text, float x, float y, float size, Color color) {
     const float spacing = size / 10.0f;
@@ -82,6 +136,27 @@ void DrawLabel(const Font& font, const char* text, float x, float y, float size,
 void DrawRowHighlight(const Rectangle& r) {
     DrawRectangleRec(r, Fade(kGold, 0.14f));
     DrawRectangleLinesEx(r, 1.0f, Fade(kGold, 0.7f));
+}
+
+
+// Griglia colori: stessa geometria per disegno e click del mouse.
+// Sta nello spazio libero sotto il bottone Avanti, senza spostare le righe.
+struct PaletteGridLayout { float x; float y; float cellW; float cellH; float gap; int cols; };
+PaletteGridLayout PaletteGrid(float panelX, float panelY) {
+    return { panelX + 32.0f, panelY + 466.0f, 34.0f, 26.0f, 4.0f, 10 };
+}
+void DrawPaletteGrid(const Font& font, const PaletteColorDef* palette, int count, int selected,
+                     float panelX, float panelY) {
+    const PaletteGridLayout g = PaletteGrid(panelX, panelY);
+    DrawLabel(font, TextFormat("%d / %d  (frecce o click)", selected + 1, count),
+              g.x, g.y - 24.0f, 16.0f, Fade(kBone, 0.75f));
+    for (int i = 0; i < count; ++i) {
+        const float x = g.x + (i % g.cols) * (g.cellW + g.gap);
+        const float y = g.y + (i / g.cols) * (g.cellH + g.gap);
+        DrawRectangleRec({ x, y, g.cellW, g.cellH }, palette[i].color);
+        DrawRectangleLinesEx({ x, y, g.cellW, g.cellH }, i == selected ? 3.0f : 1.0f,
+                             i == selected ? kGoldBright : Fade(kBone, 0.35f));
+    }
 }
 
 std::string MethodName(CharacterCreationState::Method method) {
@@ -268,7 +343,7 @@ void CharacterCreationState::UpdatePreviewVisuals() {
 }
 
 void CharacterCreationState::Update(float dt) {
-    m_previewRotation += 25.0f * dt;
+    m_previewRotation += 14.0f * dt; // giro lento: i capelli devono pendere, non volare
     if (m_previewRotation >= 360.0f) m_previewRotation -= 360.0f;
 
     if (m_previewBodyModel && m_previewAnims && m_previewIdleIndex >= 0 && m_previewIdleIndex < m_previewAnimCount) {
@@ -295,10 +370,14 @@ void CharacterCreationState::Update(float dt) {
                                                Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false,
                                                Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false);
             }
-            // Hair cloth physics in preview
+            // Fisica capelli in preview: il modello gira sul posto, quindi
+            // diamo alle punte una piccola inerzia tangenziale coerente col
+            // giro (prima velocita' zero: solo ripple e spinte di collisione,
+            // effetto capelli che volano invece di pendere).
             if (m_previewHairModel) {
+                const float yawRad = m_previewRotation * 0.01745329252f;
                 ClothPhysics::UpdateHairCloth(m_previewHairModel, m_previewBodyModel, dt,
-                                              Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f, true);
+                                              Vector3{ 0.35f, 0.0f, 0.0f }, yawRad, true);
             }
         }
     }
@@ -525,6 +604,36 @@ void CharacterCreationState::HandleInput() {
             else if (m_row == kRowAppSeed) m_seedText = worldseed::RandomText(); // SX/DX: altro mondo
         }
         if (m_row == kRowAppSeed && IsKeyPressed(KEY_R)) m_seedText = worldseed::RandomText();
+        // Salto rapido nella palette lunga: PagSu/PagGiu = 10 colori alla volta.
+        const int jump = (IsKeyPressed(KEY_PAGE_DOWN) ? 10 : 0) - (IsKeyPressed(KEY_PAGE_UP) ? 10 : 0);
+        if (jump != 0 && m_row == kRowAppSkinColor) CycleSkinColor(jump);
+        if (jump != 0 && m_row == kRowAppHairColor) CycleHairColor(jump);
+        // Click diretto su uno swatch della griglia colori.
+        if ((m_row == kRowAppSkinColor || m_row == kRowAppHairColor) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            const float sw = static_cast<float>(GetScreenWidth());
+            const float sh = static_cast<float>(GetScreenHeight());
+            const float panelH = std::clamp(sh * 0.90f, 600.0f, 760.0f);
+            const float panelY = (sh - panelH) / 2.0f;
+            const bool splitView = (sw >= 1050.0f);
+            const float panelW = splitView ? std::clamp(sw * 0.52f, 520.0f, 680.0f)
+                                           : std::clamp(sw * 0.58f, 580.0f, 760.0f);
+            const float panelX = splitView ? 44.0f : (sw - panelW) / 2.0f;
+            const PaletteGridLayout g = PaletteGrid(panelX, panelY);
+            const Vector2 mouse = GetMousePosition();
+            const int col = static_cast<int>((mouse.x - g.x) / (g.cellW + g.gap));
+            const int row = static_cast<int>((mouse.y - g.y) / (g.cellH + g.gap));
+            const int count = (m_row == kRowAppSkinColor) ? kSkinPaletteCount : kHairPaletteCount;
+            if (col >= 0 && col < g.cols && row >= 0) {
+                const int idx = row * g.cols + col;
+                const float cellX = g.x + col * (g.cellW + g.gap);
+                const float cellY = g.y + row * (g.cellH + g.gap);
+                if (idx < count && mouse.x <= cellX + g.cellW && mouse.y <= cellY + g.cellH) {
+                    if (m_row == kRowAppSkinColor) m_appearance.skinColorIndex = idx;
+                    else m_appearance.hairColorIndex = idx;
+                    UpdatePreviewVisuals();
+                }
+            }
+        }
 
         if (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm)) {
             if (m_row == kRowAppName) {
@@ -732,6 +841,13 @@ void CharacterCreationState::Render() {
         // Bottone Avanti
         if (m_row == kRowAppNext) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH + 6.0f });
         DrawTextCentered(font, lang::Get("character.next_page").c_str(), cx, y, 24.0f, rowColor(kRowAppNext));
+        if (m_row == kRowAppSkinColor) {
+            DrawPaletteGrid(font, kSkinPalette, kSkinPaletteCount,
+                            std::clamp(m_appearance.skinColorIndex, 0, kSkinPaletteCount - 1), b.x, b.y);
+        } else if (m_row == kRowAppHairColor) {
+            DrawPaletteGrid(font, kHairPalette, kHairPaletteCount,
+                            std::clamp(m_appearance.hairColorIndex, 0, kHairPaletteCount - 1), b.x, b.y);
+        }
 
         DrawTextCentered(font, lang::Get("character.help").c_str(), cx, b.y + b.height + 14.0f, 18.0f, Fade(kBone, 0.7f));
         return;

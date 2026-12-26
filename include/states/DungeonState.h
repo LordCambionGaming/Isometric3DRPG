@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "world/DungeonTowers.h"
 
 class Mob;
 
@@ -17,7 +18,7 @@ class Mob;
 // piu' decorazioni del kit modulare (assets/models/dungeon_kit/).
 class DungeonState : public GameState {
 public:
-    DungeonState(Game* game, int towerIndex = 0);
+    DungeonState(Game* game, dungeon::TowerId towerId = 0);
     ~DungeonState() override;
 
     void Enter() override;
@@ -47,7 +48,7 @@ private:
         bool isBoss = false;
     };
 
-    int m_towerIndex = 0;
+    dungeon::TowerId m_towerIndex = 0; // id torre (regione), nome storico
     int m_floor = 0;            // piano corrente, 0..3
     TurnPhase m_turnPhase = TurnPhase::PlayerTurn;
     int m_movesLeft = 5;
@@ -60,6 +61,7 @@ private:
     std::size_t m_pathIndex = 0;
     bool m_moving = false;
     Mob* m_pendingTarget = nullptr;
+    int m_pendingStair = 0; // +1 sali, -1 scendi, 0 niente (clic scala)
     float m_statusTimer = 0.0f;
     std::string m_statusText;
 
@@ -67,7 +69,8 @@ private:
     bool FloorHasLivingEnemies(int floor) const;
     bool CombatActive() const; // nemici vivi sul piano del giocatore
     Mob* NearestLivingEnemy() const;
-    void SetMoveTarget(float x, float z);
+    bool SetMoveTarget(float x, float z); // false: nessun percorso
+    void StartStairTravel(bool up); // clic scala: cammina e sali/scendi
     void AttackMob(Mob* mob);
     void ProcessAttackOutcome(); // esito board dadi al rientro nel dungeon
     void GoToFloor(int floor, bool arrivingFromBelow);

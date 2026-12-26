@@ -320,7 +320,7 @@ bool Game::Initialize() {
 
         m_isRunning = true;
 
-        m_debugMode = true;
+        m_debugMode = false; // debug spento: F3 lo attiva
 
 
 
@@ -415,9 +415,12 @@ void Game::Shutdown() {
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
     m_inForestEncounter = false;
-    m_dungeonProgress = {};
-    m_dungeonEntrancesReady = false;
-    m_activeDungeonTower = -1;
+    m_dungeonProgress.clear();
+    m_towers.clear();
+    m_strongholdSiteReady = false;
+    m_strongholdMaterialized = false;
+    m_strongholdPathAdded = false;
+    m_inDungeon = false;
 
     if (m_world) m_world.reset();
 
@@ -646,13 +649,14 @@ void Game::CreateGameSession() {
 
 
 
-    m_sessionLoadTotalSteps = static_cast<int>(m_sessionChunks.size() + m_sessionVillageAssets.size() + 5 + 1);
+    m_sessionLoadTotalSteps = static_cast<int>(m_sessionChunks.size() + m_sessionVillageAssets.size() + 1 + 1);
 
     m_sessionLoadCompletedSteps = 0;
 
     m_sessionLoadTimer = 0.0f;
 
     m_loadingMessage = "Preparazione del mondo";
+    TraceLog(LOG_INFO, "[LOADING] passi totali: %d (chunk %d, modelli %d)", m_sessionLoadTotalSteps, (int)m_sessionChunks.size(), (int)m_sessionVillageAssets.size());
 
     m_sessionLoading = true;
 
@@ -671,6 +675,16 @@ void Game::CreateGameSession() {
 // di un passo ogni ~25ms (budget), cosi' il frame resta leggero e la barra di progresso si muove.
 
 void Game::AdvanceSessionLoading(float deltaTime) {
+    // Piu' passi per frame con budget di tempo: la barra avanza
+    // sempre e il caricamento finisce in pochi secondi anche con
+    // tanti modelli. Almeno un passo a frame, garantito.
+    const double start = GetTime();
+    do {
+        AdvanceSessionLoadingStep(deltaTime);
+    } while (m_sessionLoading && GetTime() - start < 0.012);
+}
+
+void Game::AdvanceSessionLoadingStep(float deltaTime) {
 
     (void)deltaTime;
 
@@ -762,53 +776,30 @@ void Game::AdvanceSessionLoading(float deltaTime) {
 
 
 
-    static const std::array<const char*, 5> residentAssets = { {
-
-        "models/villagers/blacksmith.glb", "models/villagers/mayor.glb", "models/villagers/cleric.glb",
-
-        "models/villagers/farmer.glb", "models/villagers/innkeeper.glb"
-
-    } };
-
-    if (m_sessionNpcAssetIndex < static_cast<int>(residentAssets.size())) {
-
-        const std::string asset = residentAssets[static_cast<std::size_t>(m_sessionNpcAssetIndex)];
-
-        Model* model = m_assetManager->LoadModel(asset);
-
-        if (model) {
-
-            for (int material = 0; material < model->materialCount; ++material)
-
-                model->materials[material].shader = m_lightingSystem->GetShader();
-
+    // Abitanti veri sul modello del player: un passo di caricamento
+    // per tutti, i modelli sono in cache nell'AssetManager.
+    if (m_sessionNpcAssetIndex < 1) {
+        if (m_village && m_assetManager && m_lightingSystem) {
+            Shader lighting = m_lightingSystem->GetShader();
+            m_village->SetHumanoidAssets(m_assetManager.get(), &lighting);
         }
-
-        int animationCount = 0;
-
-        ModelAnimation* animations = m_assetManager->LoadAnimations(asset, animationCount);
-
-        m_village->SetNpcAssets(m_sessionNpcAssetIndex, model, animations, animationCount);
-
         m_sessionNpcAssetIndex++;
-
         m_sessionLoadCompletedSteps++;
-
         m_loadingMessage = "Risveglio degli abitanti";
-
+        TraceLog(LOG_INFO, "[LOADING] abitanti: %d/%d", m_sessionLoadCompletedSteps, m_sessionLoadTotalSteps);
         if (m_audioManager) m_audioManager->UpdateMusic();
-
         return;
-
     }
 
 
 
     // Ultimo passo: collega il villaggio alla navigazione, poi si entra in gioco.
-
+    TraceLog(LOG_INFO, "[LOADING] ultimo passo: navigazione %d/%d", m_sessionLoadCompletedSteps, m_sessionLoadTotalSteps);
     RefreshNavigationBounds();
+    TraceLog(LOG_INFO, "[LOADING] bounds ok");
 
     m_navigation.SetOccupiedTiles(m_village->NpcPositions());
+    TraceLog(LOG_INFO, "[LOADING] occupate ok");
 
     // Assicura che il player sia esattamente sulla quota reale del terreno asciugato
     if (m_player && m_world && !m_loadingSave) {
@@ -823,7 +814,9 @@ void Game::AdvanceSessionLoading(float deltaTime) {
 
     m_sessionLoadComplete = true;
 
+    TraceLog(LOG_INFO, "[LOADING] finish...");
     FinishSessionLoading();
+    TraceLog(LOG_INFO, "[LOADING] entrato in gioco");
 
 }
 
@@ -871,8 +864,11 @@ void Game::FinishSessionLoading() {
 
         m_questLog = m_pendingSaveData.quests;
         m_dungeonProgress = m_pendingSaveData.dungeon;
-        m_dungeonEntrancesReady = false;
-
+        m_towers.clear();
+        m_strongholdSiteReady = false;
+    m_strongholdMaterialized = false;
+    m_strongholdPathAdded = false;
+    
         SetupPlayerVisuals();
 
         if (m_world) m_world->SetPlayerPosition(m_pendingSaveData.playerPosition);
@@ -956,7 +952,7 @@ void Game::SetupPlayerVisuals() {
         // Apply skin color palette to body model
         // In character_customization.json: 0=areola, 1=skin, 2=brows, 3=sclera, 4=iris, 5=pupil, 6=glint, 7=nipple
         // Palettes: 0: porcelain, 1: fair_warm, 2: tan, 3: warm_medium, 4: olive, 5: brown, 6: deep_brown, 7: dark
-        static const Color s_skinPalettes[8] = {
+        static const Color s_skinPalettes[20] = {
             { (unsigned char)(0.86f * 255), (unsigned char)(0.70f * 255), (unsigned char)(0.60f * 255), 255 },
             { (unsigned char)(0.77f * 255), (unsigned char)(0.515f * 255), (unsigned char)(0.365f * 255), 255 },
             { (unsigned char)(0.66f * 255), (unsigned char)(0.43f * 255), (unsigned char)(0.30f * 255), 255 },
@@ -964,9 +960,21 @@ void Game::SetupPlayerVisuals() {
             { (unsigned char)(0.47f * 255), (unsigned char)(0.31f * 255), (unsigned char)(0.20f * 255), 255 },
             { (unsigned char)(0.38f * 255), (unsigned char)(0.23f * 255), (unsigned char)(0.16f * 255), 255 },
             { (unsigned char)(0.30f * 255), (unsigned char)(0.18f * 255), (unsigned char)(0.13f * 255), 255 },
-            { (unsigned char)(0.19f * 255), (unsigned char)(0.105f * 255), (unsigned char)(0.075f * 255), 255 }
+            { (unsigned char)(0.19f * 255), (unsigned char)(0.105f * 255), (unsigned char)(0.075f * 255), 255 },
+            { 242, 214, 190, 255 }, // ivory
+            { 238, 195, 180, 255 }, // pale_rose
+            { 232, 198, 175, 255 }, // fair_cool
+            { 225, 180, 135, 255 }, // golden_fair
+            { 205, 155, 105, 255 }, // honey
+            { 180, 120, 75, 255 }, // amber
+            { 165, 125, 85, 255 }, // warm_olive
+            { 125, 80, 55, 255 }, // rich_brown
+            { 85, 55, 40, 255 }, // ebony
+            { 60, 38, 28, 255 }, // deep_ebony
+            { 200, 185, 170, 255 }, // ashen
+            { 215, 160, 115, 255 }, // sun_kissed
         };
-        const int skinIdx = std::clamp(character.appearance.skinColorIndex, 0, 7);
+        const int skinIdx = std::clamp(character.appearance.skinColorIndex, 0, 19);
         const Color skinCol = s_skinPalettes[skinIdx];
 
         // Raylib carica i materiali GLTF con offset +1: materials[0]=default, materials[1]=Areola, materials[2]=Skin, ..., materials[8]=Nipple
@@ -1002,7 +1010,7 @@ void Game::SetupPlayerVisuals() {
             }
 
             // Hair palette
-            static const Color s_hairPalettes[10] = {
+            static const Color s_hairPalettes[40] = {
                 { (unsigned char)(0.025f * 255), (unsigned char)(0.018f * 255), (unsigned char)(0.016f * 255), 255 }, // black
                 { (unsigned char)(0.10f * 255),  (unsigned char)(0.040f * 255), (unsigned char)(0.020f * 255), 255 }, // dark_brown
                 { (unsigned char)(0.30f * 255),  (unsigned char)(0.085f * 255), (unsigned char)(0.030f * 255), 255 }, // chestnut
@@ -1012,9 +1020,39 @@ void Game::SetupPlayerVisuals() {
                 { (unsigned char)(0.48f * 255),  (unsigned char)(0.075f * 255), (unsigned char)(0.025f * 255), 255 }, // auburn
                 { (unsigned char)(0.48f * 255),  (unsigned char)(0.500f * 255), (unsigned char)(0.550f * 255), 255 }, // silver
                 { (unsigned char)(0.86f * 255),  (unsigned char)(0.860f * 255), (unsigned char)(0.880f * 255), 255 }, // white
-                { (unsigned char)(0.84f * 255),  (unsigned char)(0.770f * 255), (unsigned char)(0.610f * 255), 255 }  // platinum
+                { (unsigned char)(0.84f * 255),  (unsigned char)(0.770f * 255), (unsigned char)(0.610f * 255), 255 }, // platinum
+                { 38, 32, 92, 255 }, // josuke_violet
+                { 12, 16, 40, 255 }, // blue_black
+                { 24, 38, 110, 255 }, // midnight_blue
+                { 35, 80, 200, 255 }, // royal_blue
+                { 90, 170, 235, 255 }, // sky_blue
+                { 170, 215, 245, 255 }, // ice_blue
+                { 40, 200, 195, 255 }, // turquoise
+                { 20, 130, 130, 255 }, // teal
+                { 25, 160, 90, 255 }, // emerald
+                { 55, 170, 60, 255 }, // green
+                { 150, 230, 180, 255 }, // mint
+                { 245, 210, 50, 255 }, // yellow
+                { 240, 175, 35, 255 }, // golden_yellow
+                { 240, 120, 30, 255 }, // orange
+                { 190, 95, 45, 255 }, // copper
+                { 225, 35, 35, 255 }, // bright_red
+                { 170, 20, 45, 255 }, // crimson
+                { 110, 25, 45, 255 }, // burgundy
+                { 245, 150, 190, 255 }, // pink
+                { 235, 70, 150, 255 }, // hot_pink
+                { 250, 205, 220, 255 }, // pastel_pink
+                { 190, 170, 235, 255 }, // lavender
+                { 155, 115, 225, 255 }, // light_violet
+                { 120, 65, 200, 255 }, // violet
+                { 95, 40, 150, 255 }, // purple
+                { 210, 45, 180, 255 }, // magenta
+                { 120, 100, 85, 255 }, // ash_brown
+                { 165, 115, 70, 255 }, // light_brown
+                { 220, 170, 95, 255 }, // honey_blonde
+                { 55, 55, 62, 255 }, // charcoal
             };
-            const int hairColIdx = std::clamp(character.appearance.hairColorIndex, 0, 9);
+            const int hairColIdx = std::clamp(character.appearance.hairColorIndex, 0, 39);
             const Color hairCol = s_hairPalettes[hairColIdx];
             for (int i = 0; i < m_playerHairModel->materialCount; ++i) {
                 m_playerHairModel->materials[i].maps[MATERIAL_MAP_DIFFUSE].color = hairCol;
@@ -1250,7 +1288,18 @@ void Game::EnterForestEncounter() {
         m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{ -1.5f, 0.0f, -1.5f }, 10, 11));
         m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{  1.8f, 0.0f, -2.2f }, 10, 11));
     } else if (roll == 2) {
-        m_forestMobs.push_back(std::make_unique<Enemy>("Bandito del Bosco", Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12));
+        auto bandit = std::make_unique<Enemy>("Bandito del Bosco", Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12);
+        if (m_assetManager) {
+            Shader lighting{};
+            const Shader* lightingPtr = nullptr;
+            if (m_lightingSystem) {
+                lighting = m_lightingSystem->GetShader();
+                lightingPtr = &lighting;
+            }
+            bandit->SetupHumanVisual(*m_assetManager, lightingPtr,
+                                     MonsterKind::Bandit, 0xBA9D17u);
+        }
+        m_forestMobs.push_back(std::move(bandit));
     } else {
         m_forestMobs.push_back(std::make_unique<Animal>("Cinghiale Selvatico", Vector3{ -1.2f, 0.0f, -1.8f }, 12, 11));
     }
@@ -1371,161 +1420,496 @@ std::size_t Game::CountAliveEnemies() const {
 // caselle sono rialzate (quota propria sopra il terreno) e calpestabili,
 // dal suolo fino al pianerottolo davanti alla porta.
 void Game::RefreshNavigationBounds() {
-    std::vector<Rectangle> bounds = m_village ? m_village->CollisionBounds()
-                                              : std::vector<Rectangle>{};
+    // Solo bounds VICINI al player: la navigazione e' locale, come in
+    // Minecraft. Con tutti i villaggi del mondo, ogni casella dell'A*
+    // controllava migliaia di rettangoli e il gioco si congelava.
+    std::vector<Rectangle> bounds;
+    if (m_village && m_player) {
+        const Vector3 p = m_player->GetPosition();
+        for (const Rectangle& r : m_village->CollisionBounds()) {
+            const float cx = r.x + r.width * 0.5f, cz = r.y + r.height * 0.5f;
+            const float dx = cx - p.x, dz = cz - p.z;
+            if (dx * dx + dz * dz <= 100.0f * 100.0f) bounds.push_back(r);
+        }
+    }
     std::vector<NavigationSystem::RaisedTile> raised;
-    if (m_village && m_world) {
-        for (int i = 0; i < dungeon::TowerCount(); ++i) {
-            const Vector3 base = DungeonEntrancePosition(i);
+    if (m_world && m_player) {
+        const Vector3 pPos = m_player->GetPosition();
+        // Niente generazione qui: RefreshNavigationBounds e' anche
+        // l'ultimo passo del caricamento. Le strutture si
+        // materializzano in gioco (UpdateStructureStreaming, una per
+        // frame), qui si usano solo quelle gia' materializzate.
+        for (const auto& [id, tower] : m_towers) {
+            const Vector3 base = tower.position;
+            const float dx = pPos.x - base.x, dz = pPos.z - base.z;
+            if (dx * dx + dz * dz > 90.0f * 90.0f) continue; // solo vicino
             bounds.push_back({ base.x - 5.5f, base.z - 5.5f, 11.0f, 11.0f });
-            // Scalinata in coordinate locali alla torre (+Z = fronte):
-            // larga 3 caselle, dal pianerottolo (dz 5, quota basamento)
-            // giu' fino al suolo (dz 11). Le quote seguono i gradini
-            // disegnati in RenderTower: soglia a 2.25 sopra il terreno.
-            const float yaw = DungeonTowerYaw(i) * DEG2RAD;
+            // Scalinata in coordinate locali (+Z = fronte), larga 3 caselle,
+            // dal pianerottolo (dz 5) giu' al suolo (dz 11).
+            const float yaw = tower.yawDegrees * DEG2RAD;
             const int cosY = static_cast<int>(std::round(std::cos(yaw)));
             const int sinY = static_cast<int>(std::round(std::sin(yaw)));
             const int centerTileX = static_cast<int>(std::floor(base.x));
             const int centerTileZ = static_cast<int>(std::floor(base.z));
-            for (int dz = 5; dz <= 11; ++dz) {
+            for (int dz2 = 5; dz2 <= 11; ++dz2) {
                 const float localHeight =
-                    std::clamp((11.5f - static_cast<float>(dz)) * 0.375f, 0.0f, 2.25f);
-                for (int dx = -1; dx <= 1; ++dx) {
-                    raised.push_back({ centerTileX + dx * cosY + dz * sinY,
-                                       centerTileZ - dx * sinY + dz * cosY,
+                    std::clamp((11.5f - static_cast<float>(dz2)) * 0.375f, 0.0f, 2.25f);
+                for (int dx2 = -1; dx2 <= 1; ++dx2) {
+                    raised.push_back({ centerTileX + dx2 * cosY + dz2 * sinY,
+                                       centerTileZ - dx2 * sinY + dz2 * cosY,
                                        base.y + localHeight });
                 }
             }
+        }
+        if (m_strongholdMaterialized) {
+            const float dx = pPos.x - m_strongholdPos.x, dz = pPos.z - m_strongholdPos.z;
+            if (dx * dx + dz * dz < 90.0f * 90.0f)
+                bounds.push_back({ m_strongholdPos.x - 9.0f, m_strongholdPos.z - 9.0f, 18.0f, 18.0f });
         }
     }
     m_navigation.SetStructureBounds(bounds);
     m_navigation.SetRaisedTiles(raised);
 }
 
-std::string Game::DungeonTowerName(int towerIndex) const {
-    return lang::Get(dungeon::Tower(towerIndex).nameKey);
+
+// Quante torri sono cadute: e' il numero che fa tornare il sole.
+// Una torre conta quando e' crollata, cioe' Custode sconfitto,
+// loot preso e tu uscito dalla porta.
+int Game::ConqueredTowerCount() const {
+    int count = 0;
+    for (const auto& [id, progress] : m_dungeonProgress)
+        if (progress.collapsed) ++count;
+    return count;
 }
 
-Color Game::DungeonTowerColor(int towerIndex) const {
-    return dungeon::Tower(towerIndex).accent;
+// XP veri: se sali di livello lo vedi subito, con HP e statistiche
+// aggiornate dalla scheda (Character::GainXp).
+void Game::AwardXp(int amount) {
+    if (!m_player || amount <= 0) return;
+    core::Character& sheet = m_player->GetCharacterMutable();
+    const int gained = sheet.GainXp(amount);
+    if (gained > 0) {
+        m_toastText = TextFormat(lang::Get("story.level_up").c_str(), sheet.level);
+        m_toastTimer = 5.0f;
+    }
 }
 
-// Posizione di una torre nel mondo: l'offset lo decide il seed, qui si cerca
-// solo il punto asciutto e libero piu' vicino (niente acqua, villaggio o strada).
-Vector3 Game::DungeonEntrancePosition(int towerIndex) {
-    towerIndex = std::clamp(towerIndex, 0, dungeon::TowerCount() - 1);
-    if (!m_dungeonEntrancesReady && m_village && m_world) {
-        m_dungeonEntrancesReady = true;
+// Un frammento dello Stronghold: arriva da consegne completate e torri
+// conquistate (voci delle fazioni, roba dei cultisti). Servono 4
+// frammenti per aprire il portale; ogni indizio rende l'ago piu' preciso.
+void Game::GrantStrongholdClue() {
+    core::StoryProgress& story = m_questLog.story;
+    if (story.clues >= 4 || !m_player) return;
+    ++story.clues;
+    m_player->GetCharacterMutable().AddItem(core::items::StrongholdFragment, 1);
+    m_toastText = TextFormat(lang::Get("story.clue_found").c_str(), story.clues);
+    m_toastTimer = 5.0f;
+    if (story.step == core::StoryStep::FirstDelivery)
+        story.step = core::StoryStep::GatherClues;
+    if (story.clues >= 4 && story.step == core::StoryStep::GatherClues)
+        story.step = core::StoryStep::FindStronghold;
+}
+
+// Avanzamento capitolo 1: condizioni semplici e libere, in qualsiasi
+// ordine. Chi conquista una torre prima della prima consegna non resta
+// bloccato: gli indizi contano comunque.
+void Game::UpdateStory() {
+    core::StoryProgress& story = m_questLog.story;
+    if (!m_player) return;
+    const Vector3 pPos = m_player->GetPosition();
+    if (story.step == core::StoryStep::HearTheVillage && m_village) {
         const Vector3 center = m_village->CenterPosition();
-        for (int i = 0; i < dungeon::TowerCount(); ++i) {
-            const auto offset = dungeon::TowerOffset(m_worldSeedValue, i);
-            // Centro esatto di un blocco: la torre sta a squadra con la griglia.
-            const float wantX = std::floor(center.x + offset.first) + 0.5f;
-            const float wantZ = std::floor(center.z + offset.second) + 0.5f;
-            Vector3 best{ wantX, m_world->GetHeightAt(wantX, wantZ), wantZ };
-            bool found = false;
-            // La torre non puo' stare su una strada ne' addosso a una strada:
-            // niente caselle stradali entro 13 metri dal centro (basamento,
-            // scalinata e margine). Si riprova ad anelli crescenti attorno
-            // al punto del seed: deterministico, stesso seed stessa torre.
-            auto roadTooClose = [&](float x, float z) {
-                const int cx = static_cast<int>(std::floor(x));
-                const int cz = static_cast<int>(std::floor(z));
-                for (int dz = -13; dz <= 13; ++dz)
-                    for (int dx = -13; dx <= 13; ++dx) {
-                        if (dx * dx + dz * dz > 13 * 13) continue;
-                        if (m_world->IsRoadTile(cx + dx, cz + dz)) return true;
-                    }
-                return false;
-            };
-            for (int radius = 0; radius <= 48 && !found; ++radius) {
-                for (int dz = -radius; dz <= radius && !found; ++dz) {
-                    for (int dx = -radius; dx <= radius && !found; ++dx) {
-                        if (std::abs(dx) != radius && std::abs(dz) != radius) continue;
-                        const float x = wantX + dx, z = wantZ + dz;
-                        const float fromCenterX = x - center.x, fromCenterZ = z - center.z;
-                        if (fromCenterX * fromCenterX + fromCenterZ * fromCenterZ < 18.0f * 18.0f) continue;
-                        if (m_world->IsWaterAt(x, z)) continue;
-                        float flatH = 0.0f;
-                        if (m_world->GetFlattenedHeight(x, z, flatH)) continue; // dentro un villaggio
-                        if (roadTooClose(x, z)) continue; // mai su un percorso
-                        bool overlapsTower = false;
-                        for (int j = 0; j < i; ++j) {
-                            const Vector3 other = m_dungeonEntrances[static_cast<std::size_t>(j)];
-                            const float ox = x - other.x, oz = z - other.z;
-                            if (ox * ox + oz * oz < 34.0f * 34.0f) overlapsTower = true;
-                        }
-                        if (overlapsTower) continue;
-                        best = { x, m_world->GetHeightAt(x, z), z };
-                        found = true;
-                    }
-                }
+        const float dx = pPos.x - center.x, dz = pPos.z - center.z;
+        if (dx * dx + dz * dz < 20.0f * 20.0f)
+            story.step = core::StoryStep::FirstDelivery;
+    }
+    if (story.clues >= 4 && story.step < core::StoryStep::FindStronghold)
+        story.step = core::StoryStep::FindStronghold;
+    if (story.step == core::StoryStep::FindStronghold && NearStrongholdPortal(pPos))
+        story.step = core::StoryStep::OpenPortal;
+    if (story.portalOpen) story.step = core::StoryStep::ChapterOneDone;
+}
+
+// Lo Stronghold: uno solo in tutto Dusk, lontano dal villaggio di
+// partenza (900-1400 metri), in un punto che decide il seed. Come in
+// Minecraft la POSIZIONE esiste da subito (serve a bussola e indizi),
+// ma la struttura si materializza solo quando ti avvicini: prima di
+// allora nel mondo non c'e' niente, niente terreno appiattito e
+// niente sentiero. Niente ago finche' non hai indizi.
+void Game::ResolveStrongholdSite() {
+    if (m_strongholdSiteReady || !m_village || !m_world) return;
+    m_strongholdSiteReady = true;
+    const Vector3 center = m_village->CenterPosition();
+    const std::uint32_t hash = worldseed::Mix(
+        worldseed::SubSeed(m_worldSeedValue, worldseed::System::Dungeon) ^ 0x5354524Eu);
+    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+    const float radius = 900.0f + static_cast<float>((hash >> 12) % 500u);
+    const float baseX = center.x + std::cos(angle) * radius;
+    const float baseZ = center.z + std::sin(angle) * radius;
+    // Tentativi deterministici in ordine fisso: il primo punto asciutto
+    // e lontano dai villaggi vince, uguale per tutti e in ogni sessione.
+    // L'acqua si guarda sul solo terreno del seed (IsTerrainWaterAt),
+    // cosi' appiattimenti e strade gia' fatti non spostano il sito.
+    float wantX = std::floor(baseX) + 0.5f;
+    float wantZ = std::floor(baseZ) + 0.5f;
+    for (int attempt = 0; attempt < 24; ++attempt) {
+        float x = wantX, z = wantZ;
+        if (attempt > 0) {
+            const std::uint32_t h = worldseed::Mix(hash ^ (attempt * 0x9E3779B9u));
+            x = std::floor(baseX + static_cast<float>(h % 129u) - 64.0f) + 0.5f;
+            z = std::floor(baseZ + static_cast<float>((h >> 8) % 129u) - 64.0f) + 0.5f;
+        }
+        if (m_world->IsTerrainWaterAt(x, z)) continue;
+        bool nearVillage = false;
+        const int rx = dungeon::RegionOf(x), rz = dungeon::RegionOf(z);
+        for (int vx = rx - 1; vx <= rx + 1 && !nearVillage; ++vx)
+            for (int vz = rz - 1; vz <= rz + 1 && !nearVillage; ++vz) {
+                Vector3 site{};
+                if (!Village::SiteForRegion(*m_world, vx, vz, site)) continue;
+                const float dx = x - site.x, dz = z - site.z;
+                if (dx * dx + dz * dz < 70.0f * 70.0f) nearVillage = true;
             }
-            // Appiattimento come i villaggi: raggio 17, bordo irregolare,
-            // quota 6.0. La torre non diventa un centro villaggio (niente
-            // NPC), ma un sentiero sterrato la raggiunge: registriamo il
-            // piede della scalinata come arrivo della rete stradale e il
-            // basamento come ostacolo, cosi' le strade future la aggirano
-            // e un percorso porta dal villaggio/strada piu' vicino alla porta.
-            best.y = 6.0f;
-            m_world->FlattenAreaLikeVillage(best.x, best.z, 17.0f);
-            m_dungeonEntrances[static_cast<std::size_t>(i)] = best;
-            const float rawYaw = std::atan2(center.x - best.x, center.z - best.z);
-            const float yaw = std::round(rawYaw / (3.14159265f * 0.5f)) * (3.14159265f * 0.5f);
-            m_world->AddRoadObstacle({ best.x - 6.5f, best.z - 6.5f, 13.0f, 13.0f });
-            m_world->AddRoadEndpoint(best.x + std::sin(yaw) * 13.0f,
-                                     best.z + std::cos(yaw) * 13.0f);
+        if (nearVillage) continue;
+        wantX = x; wantZ = z;
+        break;
+    }
+    m_strongholdPos = { wantX, 6.0f, wantZ };
+}
+
+// La posizione dello Stronghold: solo lettura, niente generazione.
+// Se il sito non e' ancora risolto (primi frame) restituisce il punto
+// principale dal seed senza controlli: la risoluzione vera avviene
+// in Update, mai in Render o nel caricamento.
+Vector3 Game::StrongholdPosition() {
+    if (m_strongholdSiteReady) return m_strongholdPos;
+    if (!m_village) return m_strongholdPos;
+    const Vector3 center = m_village->CenterPosition();
+    const std::uint32_t hash = worldseed::Mix(
+        worldseed::SubSeed(m_worldSeedValue, worldseed::System::Dungeon) ^ 0x5354524Eu);
+    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+    const float radius = 900.0f + static_cast<float>((hash >> 12) % 500u);
+    return { std::floor(center.x + std::cos(angle) * radius) + 0.5f, 6.0f,
+             std::floor(center.z + std::sin(angle) * radius) + 0.5f };
+}
+
+// Materializzazione: da qui la fortezza esiste davvero nel mondo
+// (terreno piatto, strade che la aggirano, sentiero con 4 frammenti).
+void Game::MaterializeStronghold() {
+    if (m_strongholdMaterialized || !m_world) return;
+    ResolveStrongholdSite();
+    if (!m_strongholdSiteReady) return;
+    m_strongholdMaterialized = true;
+    m_world->FlattenAreaLikeVillage(m_strongholdPos.x, m_strongholdPos.z, 24.0f);
+    m_world->AddRoadObstacle({ m_strongholdPos.x - 10.0f, m_strongholdPos.z - 10.0f, 20.0f, 20.0f });
+    if (m_questLog.story.clues >= 4 && !m_strongholdPathAdded) {
+        m_strongholdPathAdded = true;
+        m_world->AddRoadEndpoint(m_strongholdPos.x, m_strongholdPos.z + 16.0f);
+    }
+    RefreshNavigationBounds();
+}
+
+bool Game::NearStrongholdPortal(Vector3 pos) {
+    if (!m_world || !m_village) return false;
+    const Vector3 portal = StrongholdPosition();
+    const float dx = pos.x - portal.x, dz = pos.z - portal.z;
+    return dx * dx + dz * dz < 14.0f * 14.0f;
+}
+
+void Game::TryOpenStrongholdPortal() {
+    core::StoryProgress& story = m_questLog.story;
+    if (story.portalOpen) {
+        m_toastText = lang::Get("story.portal_open");
+        m_toastTimer = 5.0f;
+        return;
+    }
+    if (story.clues < 4) {
+        m_toastText = TextFormat(lang::Get("story.portal_locked").c_str(), story.clues);
+        m_toastTimer = 5.0f;
+        return;
+    }
+    story.portalOpen = true;
+    story.step = core::StoryStep::ChapterOneDone;
+    m_toastText = lang::Get("story.portal_opened");
+    m_toastTimer = 6.0f;
+    // Qui si passera' al mondo infernale quando arrivano gli asset hell:
+    // per ora il portale si apre e la storia lo registra.
+}
+
+// Nuova consegna: il carico e la direzione cambiano a ogni missione
+// (serial), la meta e' sempre un ALTRO villaggio, mai quello di
+// partenza. Ricompensa in base alla distanza: viaggio lungo, paga
+// di piu'. L'ago dorato sulla bussola punta alla meta.
+bool Game::StartDeliveryQuest(Vector3 originVillage) {
+    if (!m_world || m_questLog.current.active) return false;
+    const int serial = m_questLog.completedCount;
+    const std::uint32_t hash = worldseed::Mix(
+        m_worldSeedValue ^ (static_cast<std::uint32_t>(serial + 1) * 0x9E3779B9u) ^
+        static_cast<std::uint32_t>(static_cast<int>(originVillage.x) * 73856093) ^
+        static_cast<std::uint32_t>(static_cast<int>(originVillage.z) * 19349663));
+    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+    const Vector3 searchFrom{ originVillage.x + std::cos(angle) * 130.0f,
+                              originVillage.y,
+                              originVillage.z + std::sin(angle) * 130.0f };
+    const Vector3 dest = Village::FindNearestVillage(*m_world, searchFrom, originVillage);
+    const float dx = dest.x - originVillage.x;
+    const float dz = dest.z - originVillage.z;
+    const float distance = std::sqrt(dx * dx + dz * dz);
+    if (distance < 30.0f) return false; // meta troppo vicina: non e' un viaggio
+
+    core::ActiveQuest& quest = m_questLog.current;
+    quest.active = true;
+    quest.kind = core::QuestKind::Delivery;
+    quest.cargoKind = static_cast<int>((hash >> 8) % 5u);
+    quest.originX = originVillage.x;
+    quest.originZ = originVillage.z;
+    quest.destX = dest.x;
+    quest.destZ = dest.z;
+    quest.rewardGold = 20 + static_cast<int>(distance * 0.35f);
+    quest.rewardXp = 15 + static_cast<int>(distance * 0.25f);
+    quest.serial = serial;
+    return true;
+}
+
+// Consegna riuscita se sei nel villaggio di arrivo: oro e XP subito,
+// e la prossima missione sara' diversa.
+bool Game::CompleteQuestAt(Vector3 villageCenter) {
+    core::ActiveQuest& quest = m_questLog.current;
+    if (!quest.active || !m_player) return false;
+    const float dx = villageCenter.x - quest.destX;
+    const float dz = villageCenter.z - quest.destZ;
+    if (dx * dx + dz * dz > 35.0f * 35.0f) return false;
+    core::Character& sheet = m_player->GetCharacterMutable();
+    sheet.gold += quest.rewardGold;
+    AwardXp(quest.rewardXp);
+    quest.active = false;
+    ++m_questLog.completedCount;
+    GrantStrongholdClue(); // le fazioni parlano, se le aiuti
+    return true;
+}
+
+core::DungeonProgress& Game::GetDungeonProgress(dungeon::TowerId towerId) {
+    core::DungeonProgress& progress = m_dungeonProgress[towerId];
+    progress.regionX = dungeon::RegionX(towerId);
+    progress.regionZ = dungeon::RegionZ(towerId);
+    return progress;
+}
+
+std::string Game::DungeonTowerName(dungeon::TowerId towerId) const {
+    const int nameIndex = dungeon::NameIndex(m_worldSeedValue, towerId);
+    const std::string epithet =
+        lang::Get("dungeon.name." + std::to_string(nameIndex));
+    return TextFormat(lang::Get("dungeon.tower_name").c_str(), epithet.c_str());
+}
+
+Color Game::DungeonTowerColor(dungeon::TowerId towerId) const {
+    return dungeon::Accent(m_worldSeedValue, towerId);
+}
+
+// Forza della torre: funzione pura di seed e regione (distanza del
+// punto candidato dal villaggio di partenza). Non materializza niente,
+// quindi il DungeonState puo' chiederla in qualsiasi momento.
+int Game::DungeonTowerTier(dungeon::TowerId towerId) {
+    const auto it = m_towers.find(towerId);
+    if (it != m_towers.end()) return it->second.tier;
+    if (!m_village) return 0;
+    const auto candidate = dungeon::TowerCandidate(
+        m_worldSeedValue, dungeon::RegionX(towerId), dungeon::RegionZ(towerId));
+    const Vector3 start = m_village->CenterPosition();
+    const float dx = candidate.first - start.x, dz = candidate.second - start.z;
+    return dungeon::TierForDistance(std::sqrt(dx * dx + dz * dz), m_worldSeedValue, towerId);
+}
+
+// Materializza UNA torre: da questo momento esiste davvero nel mondo
+// (terreno piatto come i villaggi, ostacolo per le strade future,
+// sentiero fino ai piedi della scalinata, confini di navigazione).
+// La posizione si decide provando i candidati deterministici in ordine
+// fisso (TowerCandidate attempt 0,1,2...): il primo punto asciutto,
+// lontano dai villaggi e senza strade addosso vince. Niente spirali,
+// niente ricerche su 9 regioni: solo i siti villaggio attorno a
+// QUESTA regione, una volta sola, e al massimo una torre per frame
+// (vedi UpdateStructureStreaming).
+void Game::MaterializeTower(dungeon::TowerId towerId) {
+    if (!m_world || !m_village || m_towers.count(towerId)) return;
+    const int rx = dungeon::RegionX(towerId), rz = dungeon::RegionZ(towerId);
+    // Siti villaggio attorno a questa regione: deterministici dal seed
+    // (Village::SiteForRegion) e in cache, servono per la distanza
+    // minima e per orientare il portone verso il villaggio piu' vicino.
+    std::vector<Vector3> villageSites;
+    for (int vx = rx - 1; vx <= rx + 1; ++vx)
+        for (int vz = rz - 1; vz <= rz + 1; ++vz) {
+            Vector3 site{};
+            if (Village::SiteForRegion(*m_world, vx, vz, site))
+                villageSites.push_back(site);
+        }
+    auto badSpot = [&](float x, float z) {
+        // Acqua sul solo terreno del seed: identico in ogni sessione,
+        // anche se chunk/appiattimenti/strade sono gia' stati fatti.
+        if (m_world->IsTerrainWaterAt(x, z)) return true;
+        for (const Vector3& site : villageSites) {
+            const float dx = x - site.x, dz = z - site.z;
+            if (dx * dx + dz * dz < 55.0f * 55.0f) return true;
+        }
+        // Mai su un percorso gia' costruito: niente caselle stradali
+        // entro 13 metri. Controllo locale al materializzare; le
+        // strade future invece aggirano il basamento (ostacolo sotto).
+        const int cx = static_cast<int>(std::floor(x));
+        const int cz = static_cast<int>(std::floor(z));
+        for (int dz = -13; dz <= 13; ++dz)
+            for (int dx = -13; dx <= 13; ++dx) {
+                if (dx * dx + dz * dz > 13 * 13) continue;
+                if (m_world->IsRoadTile(cx + dx, cz + dz)) return true;
+            }
+        return false;
+    };
+    float wantX = 0.0f, wantZ = 0.0f;
+    for (int attempt = 0; attempt < dungeon::kTowerAttempts; ++attempt) {
+        const auto candidate = dungeon::TowerCandidate(m_worldSeedValue, rx, rz, attempt);
+        wantX = candidate.first; wantZ = candidate.second;
+        if (!badSpot(wantX, wantZ)) break;
+        // Se tutti i tentativi sono brutti resta l'ultimo: la torre
+        // deve esistere comunque, l'appiattimento la mette in secca.
+    }
+    const Vector3 start = m_village->CenterPosition();
+    const float distStart = std::sqrt((wantX - start.x) * (wantX - start.x) +
+                                      (wantZ - start.z) * (wantZ - start.z));
+    dungeon::TowerInstance tower;
+    tower.id = towerId;
+    tower.position = { wantX, 6.0f, wantZ };
+    // Portone verso il villaggio piu' vicino, a squadra con la griglia.
+    Vector3 faceTo = start;
+    float bestDist = 1e30f;
+    for (const Vector3& site : villageSites) {
+        const float dx = site.x - wantX, dz = site.z - wantZ;
+        const float d = dx * dx + dz * dz;
+        if (d < bestDist) { bestDist = d; faceTo = site; }
+    }
+    const float rawYaw = std::atan2(faceTo.x - wantX, faceTo.z - wantZ);
+    tower.yawDegrees = std::round(rawYaw / (3.14159265f * 0.5f)) * 90.0f;
+    tower.tier = dungeon::TierForDistance(distStart, m_worldSeedValue, towerId);
+    m_world->FlattenAreaLikeVillage(wantX, wantZ, 17.0f);
+    m_world->AddRoadObstacle({ wantX - 6.5f, wantZ - 6.5f, 13.0f, 13.0f });
+    const float yawRad = tower.yawDegrees * DEG2RAD;
+    m_world->AddRoadEndpoint(wantX + std::sin(yawRad) * 13.0f,
+                             wantZ + std::cos(yawRad) * 13.0f);
+    m_towers[towerId] = tower;
+    GetDungeonProgress(towerId).tier = tower.tier;
+    RefreshNavigationBounds();
+}
+
+// Streaming delle strutture, tipo Minecraft: le posizioni esistono
+// dal seed per tutto il mondo, ma una struttura si materializza solo
+// quando il giocatore si avvicina (entro 180 metri dal suo punto,
+// cioe' quando i suoi chunk stanno caricando). Budget: UNA struttura
+// per frame, la piu' vicina prima, cosi' non ci sono mai scatti ne'
+// blocchi nel caricamento. Chiamata solo da Update, mai da Render.
+void Game::UpdateStructureStreaming(Vector3 around) {
+    if (!m_world || !m_village) return;
+    // Sito Stronghold: risolto una volta (serve alla bussola), la
+    // struttura vera solo da vicino; il sentiero quando hai 4 frammenti.
+    ResolveStrongholdSite();
+    if (m_strongholdSiteReady) {
+        const float dx = around.x - m_strongholdPos.x;
+        const float dz = around.z - m_strongholdPos.z;
+        if (!m_strongholdMaterialized && dx * dx + dz * dz < 200.0f * 200.0f) {
+            MaterializeStronghold();
+            return; // una struttura per frame
+        }
+        if (m_strongholdMaterialized && !m_strongholdPathAdded &&
+            m_questLog.story.clues >= 4) {
+            m_strongholdPathAdded = true;
+            m_world->AddRoadEndpoint(m_strongholdPos.x, m_strongholdPos.z + 16.0f);
         }
     }
-    return m_dungeonEntrances[static_cast<std::size_t>(towerIndex)];
+    // Torri: guarda solo le regioni attorno al giocatore e calcola le
+    // loro posizioni dal seed (funzione pura, costa niente). Si
+    // materializza solo la piu' vicina entro il raggio, una per frame:
+    // le altre aspettano il frame dopo, intanto non esistono.
+    constexpr float kMaterializeRadius = 180.0f;
+    const int centerRx = dungeon::RegionOf(around.x);
+    const int centerRz = dungeon::RegionOf(around.z);
+    dungeon::TowerId nearestId = 0;
+    float nearestDistSq = kMaterializeRadius * kMaterializeRadius;
+    bool found = false;
+    for (int rx = centerRx - 1; rx <= centerRx + 1; ++rx) {
+        for (int rz = centerRz - 1; rz <= centerRz + 1; ++rz) {
+            const dungeon::TowerId id = dungeon::MakeId(rx, rz);
+            if (m_towers.count(id)) continue;
+            const auto candidate = dungeon::TowerCandidate(m_worldSeedValue, rx, rz);
+            const float dx = around.x - candidate.first;
+            const float dz = around.z - candidate.second;
+            const float distSq = dx * dx + dz * dz;
+            if (distSq < nearestDistSq) {
+                nearestDistSq = distSq;
+                nearestId = id;
+                found = true;
+            }
+        }
+    }
+    if (found) MaterializeTower(nearestId);
 }
 
-float Game::DungeonTowerYaw(int towerIndex) {
-    const Vector3 base = DungeonEntrancePosition(towerIndex);
-    const Vector3 center = m_village ? m_village->CenterPosition() : base;
-    const float raw = std::atan2(center.x - base.x, center.z - base.z) * RAD2DEG;
-    return std::round(raw / 90.0f) * 90.0f; // a squadra, mai storta
+// Posizione della torre: se materializzata e' quella vera; se non lo
+// e' ancora, e' il punto candidato dal seed (per bussola e distanze).
+// Non genera niente: la materializzazione avviene da vicino, in Update.
+Vector3 Game::DungeonEntrancePosition(dungeon::TowerId towerId) {
+    const auto it = m_towers.find(towerId);
+    if (it != m_towers.end()) return it->second.position;
+    const auto candidate = dungeon::TowerCandidate(
+        m_worldSeedValue, dungeon::RegionX(towerId), dungeon::RegionZ(towerId));
+    return { candidate.first, 6.0f, candidate.second };
 }
 
-Vector3 Game::DungeonDoorPosition(int towerIndex) {
-    const Vector3 base = DungeonEntrancePosition(towerIndex);
-    const float yaw = DungeonTowerYaw(towerIndex) * DEG2RAD;
-    // Sul pianerottolo in cima alla scalinata, davanti al portone
-    // (fronte locale +Z della torre, soglia 2.25 sopra il terreno).
+float Game::DungeonTowerYaw(dungeon::TowerId towerId) {
+    const auto it = m_towers.find(towerId);
+    return it != m_towers.end() ? it->second.yawDegrees : 0.0f;
+}
+
+Vector3 Game::DungeonDoorPosition(dungeon::TowerId towerId) {
+    const Vector3 base = DungeonEntrancePosition(towerId);
+    const float yaw = DungeonTowerYaw(towerId) * DEG2RAD;
     return { base.x + std::sin(yaw) * 5.0f, base.y + 2.25f,
              base.z + std::cos(yaw) * 5.0f };
 }
 
-bool Game::NearDungeonDoor(int towerIndex, Vector3 pos) {
-    const Vector3 door = DungeonDoorPosition(towerIndex);
+bool Game::NearDungeonDoor(dungeon::TowerId towerId, Vector3 pos) {
+    if (!m_towers.count(towerId)) return false; // non materializzata: niente porta
+    const Vector3 door = DungeonDoorPosition(towerId);
     const float dx = pos.x - door.x, dz = pos.z - door.z;
-    return dx * dx + dz * dz <= 1.7f * 1.7f; // solo in cima alla scalinata
+    return dx * dx + dz * dz <= 1.7f * 1.7f;
 }
 
-void Game::EnterDungeon(int towerIndex) {
+void Game::EnterDungeon(dungeon::TowerId towerId) {
     if (!m_player || !m_world) return;
+    if (GetDungeonProgress(towerId).collapsed) return;
     if (m_gameState && m_gameState->GetType() != GameStateType::Playing) return;
-    m_activeDungeonTower = std::clamp(towerIndex, 0, dungeon::TowerCount() - 1);
-    // Da qui in poi il mondo esterno resta congelato: salviamo dove eravamo
-    // e dove guardava la camera, per tornare esattamente li' all'uscita.
+    MaterializeTower(towerId); // per sicurezza: una sola, la sua
+    m_activeDungeonTower = towerId;
+    m_inDungeon = true;
     m_exteriorPosition = m_player->GetPosition();
     if (m_camera) {
         m_exteriorCameraTarget = m_camera->GetTarget();
         m_exteriorCameraRotation = m_camera->GetRotation();
         m_exteriorCameraZoom = m_camera->GetZoom();
-        // Camera centrata sul player all'ingresso della cripta.
         m_camera->SetView(Vector3{ 0.0f, 0.8f, 6.0f }, 3.14159265f * 0.5f, 1.25f);
         m_camera->CenterOn(Vector3{ 0.0f, 0.8f, 6.0f });
     }
     m_player->StopMovement({ 0.0f, 0.0f, 6.0f });
-    m_world->SetPlayerPosition(m_exteriorPosition); // lo streaming resta fuori
+    m_world->SetPlayerPosition(m_exteriorPosition);
     m_interactionMenu.Close();
     SetState(std::make_unique<DungeonState>(this, m_activeDungeonTower));
 }
 
 void Game::ExitDungeon() {
     if (m_gameState && m_gameState->GetType() != GameStateType::Dungeon) return;
-    m_activeDungeonTower = -1;
+    if (m_inDungeon) {
+        core::DungeonProgress& progress = GetDungeonProgress(m_activeDungeonTower);
+        if (!progress.collapsed && progress.bossDefeated &&
+            progress.altarLooted && progress.swordTaken) {
+            progress.collapsed = true;
+            GrantStrongholdClue(); // i cultisti della torre sapevano qualcosa
+        }
+    }
+    m_inDungeon = false;
     if (m_player) m_player->StopMovement(m_exteriorPosition);
     if (m_world) m_world->SetPlayerPosition(m_exteriorPosition);
     if (m_camera) {
@@ -1535,6 +1919,71 @@ void Game::ExitDungeon() {
     SetState(std::make_unique<PlayingState>(this));
 }
 
+// Lo Stronghold a schermo: fortezza in rovina attorno a un portale di
+// pietra nera. Gli asset del mondo infernale arriveranno dopo: qui c'e'
+// la struttura e il portale, chiuso finche' non hai i 4 frammenti.
+void Game::RenderStronghold() {
+    // Non materializzato = non esiste ancora nel mondo, non si disegna.
+    if (!m_player || !m_world || !m_village || !m_strongholdMaterialized) return;
+    const Vector3 base = StrongholdPosition();
+    const Vector3 pPos = m_player->GetPosition();
+    const float dx = pPos.x - base.x, dz = pPos.z - base.z;
+    if (dx * dx + dz * dz > 220.0f * 220.0f) return;
+    // Cubo con normali vere: DrawCube sotto lo shader di luce esce blu.
+    static Model cube{};
+    static bool cubeReady = false;
+    if (!cubeReady) { cube = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f)); cubeReady = true; }
+    if (m_lightingSystem) cube.materials[0].shader = m_lightingSystem->GetShader();
+    auto box = [&](Vector3 pos, float w, float h, float d, Color color) {
+        DrawModelEx(cube, pos, { 0.0f, 1.0f, 0.0f }, 0.0f, { w, h, d }, color);
+    };
+    const Color stone{ 96, 88, 92, 255 };
+    const Color dark{ 44, 40, 50, 255 };
+    // Mura basse in rovina su quattro lati, con varco a sud.
+    for (int side = 0; side < 4; ++side) {
+        for (int i = -4; i <= 4; ++i) {
+            if (side == 0 && i >= -1 && i <= 1) continue; // varco sud
+            const float along = static_cast<float>(i) * 2.0f;
+            const float h = 3.0f + static_cast<float>((i * i + side) % 3);
+            Vector3 pos = base;
+            if (side == 0) { pos.x += along; pos.z += 9.0f; }
+            if (side == 1) { pos.x += along; pos.z -= 9.0f; }
+            if (side == 2) { pos.x += 9.0f; pos.z += along; }
+            if (side == 3) { pos.x -= 9.0f; pos.z += along; }
+            pos.y = base.y + h * 0.5f;
+            box(pos, 2.0f, h, 2.0f, stone);
+        }
+    }
+    // Portale: due pilastri e architrave di pietra nera.
+    box({ base.x - 2.2f, base.y + 3.5f, base.z }, 1.4f, 7.0f, 1.4f, dark);
+    box({ base.x + 2.2f, base.y + 3.5f, base.z }, 1.4f, 7.0f, 1.4f, dark);
+    box({ base.x, base.y + 7.4f, base.z }, 6.0f, 1.2f, 1.6f, dark);
+    // Dentro il portale: buio, o luce infernale se aperto.
+    const Color inside = m_questLog.story.portalOpen
+        ? Color{ 255, 90, 40, 220 } : Color{ 10, 8, 16, 255 };
+    box({ base.x, base.y + 3.2f, base.z }, 3.2f, 6.4f, 0.4f, inside);
+    // Prompt quando sei vicino.
+    if (NearStrongholdPortal(pPos)) {
+        const std::string label = m_questLog.story.portalOpen
+            ? lang::Get("story.portal_prompt_open")
+            : TextFormat(lang::Get("story.portal_prompt").c_str(), m_questLog.story.clues);
+        ui::theme::DrawTextCentered(ui::theme::UIFont(), label.c_str(),
+            GetScreenWidth() * 0.5f, GetScreenHeight() - 140.0f, 24.0f,
+            ui::theme::kGoldBright);
+    }
+}
+
+// Gallina uccisa: bottino vero in inventario, vendibile alla
+// locanda. Carne sempre, piume quasi sempre, uovo a volte.
+void Game::GrantChickenDrop() {
+    if (!m_player) return;
+    core::Character& sheet = m_player->GetCharacterMutable();
+    sheet.AddItem(core::items::ChickenMeat, 1);
+    sheet.AddItem(core::items::Feather, 1 + static_cast<int>(worldseed::RandomValue() % 2u));
+    if ((worldseed::RandomValue() & 1u) != 0u) sheet.AddItem(core::items::Egg, 1);
+    AwardXp(15); // anche solo coi polli si sale di livello
+}
+
 void Game::UpdateWildChickenSpawner(float dt) {
     if (!m_world || !m_player || !m_chickenModel) return;
 
@@ -1542,6 +1991,9 @@ void Game::UpdateWildChickenSpawner(float dt) {
     const float despawnStartSq = kMobDespawnStartRadius * kMobDespawnStartRadius;
     const float hardDespawnSq = kMobHardDespawnRadius * kMobHardDespawnRadius;
 
+    // Galline uccise: bottino in inventario prima di rimuoverle.
+    for (const auto& c : m_wildChickens)
+        if (c && !c->IsAlive()) GrantChickenDrop();
     // Rimuove polli morti, troppo lontani (hard despawn) o rimasti lontani oltre il timer di despawn.
     m_wildChickens.erase(
         std::remove_if(m_wildChickens.begin(), m_wildChickens.end(),
@@ -1662,9 +2114,12 @@ void Game::ResetGameSession() {
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
     m_inForestEncounter = false;
-    m_dungeonProgress = {};
-    m_dungeonEntrancesReady = false;
-    m_activeDungeonTower = -1;
+    m_dungeonProgress.clear();
+    m_towers.clear();
+    m_strongholdSiteReady = false;
+    m_strongholdMaterialized = false;
+    m_strongholdPathAdded = false;
+    m_inDungeon = false;
 
     m_village.reset();
 
@@ -1749,6 +2204,28 @@ void Game::Update(float deltaTime) {
         }
 
         if (m_camera && m_cameraLocked) m_camera->CenterOn(m_player->GetPosition());
+        UpdateStructureStreaming(m_player->GetPosition());
+        UpdateStory();
+        if (m_toastTimer > 0.0f) m_toastTimer -= deltaTime;
+        // XP da esplorazione: ogni 100 metri percorsi, 5 XP. Nessuna
+        // via obbligata per salire di livello.
+        {
+            const Vector3 pPos = m_player->GetPosition();
+            if (m_exploreReady && !IsInDungeon()) {
+                const float dx = pPos.x - m_lastExplorePos.x;
+                const float dz = pPos.z - m_lastExplorePos.z;
+                const float step = std::sqrt(dx * dx + dz * dz);
+                if (step < 10.0f) { // niente teleport nei conti
+                    m_exploreDistance += step;
+                    if (m_exploreDistance >= 100.0f) {
+                        m_exploreDistance -= 100.0f;
+                        AwardXp(5);
+                    }
+                }
+            }
+            m_lastExplorePos = pPos;
+            m_exploreReady = true;
+        }
 
         if (m_forestEncounterCooldown > 0.0f) {
             m_forestEncounterCooldown = std::max(0.0f, m_forestEncounterCooldown - deltaTime);
@@ -1760,9 +2237,8 @@ void Game::Update(float deltaTime) {
             const bool inVillage = m_world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
             const bool onRoad = m_world->IsRoadTile(tx, tz);
             bool nearTower = false;
-            for (int i = 0; i < dungeon::TowerCount(); ++i) {
-                const Vector3 t = DungeonEntrancePosition(i);
-                const float tdx = pPos.x - t.x, tdz = pPos.z - t.z;
+            for (const auto& [id, tower] : m_towers) {
+                const float tdx = pPos.x - tower.position.x, tdz = pPos.z - tower.position.z;
                 if (tdx * tdx + tdz * tdz < 9.0f * 9.0f) nearTower = true;
             }
             if (!nearTower && !inVillage && !onRoad && m_world->GetBiomeAt(pPos.x, pPos.z) == static_cast<int>(BiomeType::Forest)) {
@@ -1784,6 +2260,10 @@ void Game::Update(float deltaTime) {
         }
 
         m_testMob->Update(deltaTime);
+        if (!m_testMob->IsAlive()) {
+            GrantChickenDrop();
+            m_testMob.reset();
+        }
 
     }
 
@@ -1812,20 +2292,33 @@ void Game::Update(float deltaTime) {
 
     
 
+   const std::size_t centersBefore = m_village->GetVillageCenters().size();
    bool added = m_village->EnsureVillagesNear(*m_world, villageUpdatePlayerPos);
 
 if (added) {
 
+    // Villaggio nuovo: carica i modelli che mancano (case varianti
+    // e oggetti del suo seed), altrimenti resterebbero invisibili.
+    if (m_assetManager) {
+        for (const std::string& asset : m_village->RequiredModelAssets()) {
+            if (m_village->HasModel(asset)) continue;
+            Model* model = m_assetManager->LoadModel("models/" + asset);
+            if (model && m_lightingSystem)
+                for (int material = 0; material < model->materialCount; ++material)
+                    model->materials[material].shader = m_lightingSystem->GetShader();
+            m_village->SetModel(asset, model);
+        }
+    }
+
     m_world->SetRoadObstacles(m_village->RoadExclusionBounds());
 
-    for (Vector3 c : m_village->GetVillageCenters()) {
-
-        float r = 35.0f + (World::VillageHash(c.x, c.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f); // 35..50 per villaggio, dal seed
-
+    // Asciuga SOLO i villaggi appena nati, non tutti ogni volta:
+    // ForceDryArea riscansiona tutti i chunk caricati.
+    const auto& centersNow = m_village->GetVillageCenters();
+    for (std::size_t ci = centersBefore; ci < centersNow.size(); ++ci) {
+        Vector3 c = centersNow[ci];
+        float r = 35.0f + (World::VillageHash(c.x, c.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f);
         m_world->ForceDryArea(c.x, c.z, r);
-
-
-
     }
 
     m_world->UpdateRoadNetwork(villageUpdatePlayerPos);
@@ -1887,6 +2380,7 @@ if (added) {
 void Game::Render() {
 
     if (!m_renderer) return;
+    if (m_lightingSystem) m_lightingSystem->SetSunReturn(0.0f); // crepuscolo eterno: il perche' e' lo Stronghold
 
 
 
@@ -1931,13 +2425,12 @@ void Game::Render() {
 
     if (m_player) {
         const Vector3 pPos = m_player->GetPosition();
-        for (int i = 0; i < dungeon::TowerCount(); ++i) {
-            const Vector3 base = DungeonEntrancePosition(i);
+        for (const auto& [id, tower] : m_towers) {
+            const Vector3 base = tower.position;
             const float dx = pPos.x - base.x, dz = pPos.z - base.z;
             if (dx * dx + dz * dz > 170.0f * 170.0f) continue;
-            const float towerYaw = DungeonTowerYaw(i);
-            dungeon::RenderTower(this, base, towerYaw, i,
-                m_dungeonProgress[static_cast<std::size_t>(i)].bossDefeated);
+            dungeon::RenderTower(this, base, tower.yawDegrees, tower.tier,
+                GetDungeonProgress(id).collapsed);
         }
     }
 
@@ -1968,6 +2461,9 @@ void Game::Render() {
             if (m_player) m_player->Render();
             if (auto* dungeonState = dynamic_cast<DungeonState*>(m_gameState.get()))
                 dungeonState->RenderEnemies(camera);
+            // I mostri condividono l'human base col player: rimetti la
+            // sua posa nei buffer skinnati.
+            if (m_player) m_player->RefreshPose();
 
         } else if (forestVisible) {
 
@@ -1978,6 +2474,7 @@ void Game::Render() {
             for (const auto& mob : m_forestMobs) {
                 if (mob && mob->IsAlive()) mob->Render(camera);
             }
+            if (m_player) m_player->RefreshPose();
 
         } else if (interiorVisible) {
 
@@ -1986,7 +2483,7 @@ void Game::Render() {
             const Ray hoverRay = GetMouseRay(GetMousePosition(), camera);
 
             m_village->RenderInterior(m_activeBuilding, camera.position, playerPosition, hoverRay);
-
+            if (m_player) m_player->RefreshPose(); // abitanti sul modello condiviso
             if (m_player) m_player->Render();
 
         } else {
@@ -1996,18 +2493,19 @@ void Game::Render() {
             if (m_village) m_village->Render(*m_world,
 
                 m_player ? m_player->GetPosition() : camera.target);
+            if (m_player) m_player->RefreshPose(); // abitanti sul modello condiviso
 
             // Boss tower: altissime, si disegnano anche da lontano.
             if (m_player) {
                 const Vector3 pPos = m_player->GetPosition();
-                for (int i = 0; i < dungeon::TowerCount(); ++i) {
-                    const Vector3 base = DungeonEntrancePosition(i);
+                    for (const auto& [id, tower] : m_towers) {
+                    const Vector3 base = tower.position;
                     const float dx = pPos.x - base.x, dz = pPos.z - base.z;
                     if (dx * dx + dz * dz > 170.0f * 170.0f) continue;
-                    const float towerYaw = DungeonTowerYaw(i);
-                    dungeon::RenderTower(this, base, towerYaw, i,
-                        m_dungeonProgress[static_cast<std::size_t>(i)].bossDefeated);
+                    dungeon::RenderTower(this, base, tower.yawDegrees, tower.tier,
+                        GetDungeonProgress(id).collapsed);
                 }
+                RenderStronghold();
             }
 
             if (m_hoveredNpc) {
@@ -2097,11 +2595,39 @@ void Game::Render() {
 
         if (worldVisible && m_hud && m_player) {
 
+            // Ago bussola: consegna attiva prima; altrimenti, solo se hai
+            // indizi, punta verso lo Stronghold con errore che si stringe
+            // a ogni frammento (300/150/60/0 metri). Senza indizi: niente ago.
+            bool markerActive = m_questLog.current.active;
+            Vector3 markerTarget{ m_questLog.current.destX, 0.0f, m_questLog.current.destZ };
+            if (!markerActive && m_questLog.story.clues > 0 &&
+                !m_questLog.story.portalOpen) {
+                const Vector3 stronghold = StrongholdPosition();
+                static constexpr float kClueError[5] = { 0.0f, 300.0f, 150.0f, 60.0f, 0.0f };
+                const float err = kClueError[std::clamp(m_questLog.story.clues, 0, 4)];
+                const std::uint32_t hash = worldseed::Mix(m_worldSeedValue ^ 0x434C5545u);
+                const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+                markerTarget = { stronghold.x + std::cos(angle) * err, 0.0f,
+                                 stronghold.z + std::sin(angle) * err };
+                markerActive = true;
+            }
+            m_hud->SetQuestMarker(markerActive, markerTarget, m_player->GetPosition());
+            // Pannello obiettivo storia (capitolo 1) in alto a sinistra.
+            const int stepIndex = static_cast<int>(m_questLog.story.step);
+            m_hud->SetObjective(lang::Get("story.chapter1_title"),
+                TextFormat(lang::Get("story.objective." + std::to_string(stepIndex)).c_str(),
+                           m_questLog.story.clues));
             m_hud->Render(*m_player, camera, m_lightingSystem.get());
+            if (m_toastTimer > 0.0f && !m_toastText.empty())
+                ui::theme::DrawTextCentered(ui::theme::UIFont(), m_toastText.c_str(),
+                    GetScreenWidth() * 0.5f, 90.0f, 26.0f, ui::theme::kGoldBright);
 
-            for (int i = 0; i < dungeon::TowerCount(); ++i) {
-                if (!NearDungeonDoor(i, m_player->GetPosition())) continue;
-                const std::string label = lang::Get("dungeon.enter_prompt") + DungeonTowerName(i);
+            for (const auto& [id, tower] : m_towers) {
+                if (!NearDungeonDoor(id, m_player->GetPosition())) continue;
+                const bool collapsed = GetDungeonProgress(id).collapsed;
+                const std::string label = collapsed
+                    ? DungeonTowerName(id) + lang::Get("dungeon.collapsed_prompt")
+                    : lang::Get("dungeon.enter_prompt") + DungeonTowerName(id);
                 ui::theme::DrawTextCentered(ui::theme::UIFont(), label.c_str(),
                     GetScreenWidth() * 0.5f, GetScreenHeight() - 110.0f, 24.0f,
                     ui::theme::kGoldBright);
@@ -2203,7 +2729,7 @@ void Game::Render() {
 
    void Game::HandleInput() {
 
-    if (IsKeyPressed(KEY_F1)) {
+    if (IsKeyPressed(KEY_F3) || IsKeyPressed(KEY_F1)) {
 
         m_debugMode = !m_debugMode;
 
@@ -2282,9 +2808,13 @@ void Game::Render() {
     if (m_camera && m_world && m_player && m_gameState && m_gameState->GetType() == GameStateType::Playing) {
 
         if (IsKeyPressed(KEY_E)) {
-            for (int i = 0; i < dungeon::TowerCount(); ++i) {
-                if (NearDungeonDoor(i, m_player->GetPosition())) {
-                    EnterDungeon(i);
+            if (NearStrongholdPortal(m_player->GetPosition())) {
+                TryOpenStrongholdPortal();
+                return;
+            }
+            for (const auto& [id, tower] : m_towers) {
+                if (NearDungeonDoor(id, m_player->GetPosition())) {
+                    EnterDungeon(id);
                     return;
                 }
             }
@@ -2660,13 +3190,13 @@ void Game::Render() {
                 requestBuildingEntry(buildingIndex);
 
             } else if ([&]() {
-                for (int i = 0; i < dungeon::TowerCount(); ++i) {
-                    const Vector3 door = DungeonDoorPosition(i);
+                for (const auto& [id, tower] : m_towers) {
+                    const Vector3 door = DungeonDoorPosition(id);
                     const float cdx = (bestTileX + 0.5f) - door.x;
                     const float cdz = (bestTileZ + 0.5f) - door.z;
                     if (cdx * cdx + cdz * cdz <= 2.2f * 2.2f &&
-                        NearDungeonDoor(i, m_player->GetPosition())) {
-                        EnterDungeon(i);
+                        NearDungeonDoor(id, m_player->GetPosition())) {
+                        EnterDungeon(id);
                         return true;
                     }
                 }

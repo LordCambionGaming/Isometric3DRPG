@@ -28,6 +28,8 @@ uniform float lightRadii[MAX_LIGHTS];
 
 uniform vec3  fogColor;
 uniform float fogDensity;
+uniform float fogStart;
+uniform float fogEnd;
 uniform float exposure;
 
 out vec4 finalColor;
@@ -116,9 +118,12 @@ void main()
     color = aces(color * ex);
     color = pow(color, vec3(1.0 / 2.2));
 
-    if (fogDensity > 0.0) {
-        float d = length(fragPosition - fragCamPos) * fogDensity;
-        float f = 1.0 - exp(-d * d);
+    // Nebbia di distanza tarata sui chunk caricati: morbida da
+    // fogStart, piena a fogEnd, cosi' i buchi dei chunk mancanti
+    // restano coperti. fogDensity resta come interruttore.
+    if (fogDensity > 0.0 && fogEnd > fogStart) {
+        float dist = length(fragPosition - fragCamPos);
+        float f = smoothstep(fogStart, fogEnd, dist);
         color = mix(color, fogColor, clamp(f, 0.0, 1.0));
     }
 

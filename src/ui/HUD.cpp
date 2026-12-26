@@ -82,6 +82,14 @@ void HUD::Render(const Player& player, const Camera3D& camera, const core::Light
     // 4. Orologio solare in alto a destra (sotto la bussola)
     float timeOfDay = lighting ? lighting->GetTimeOfDay() : 0.3f;
     DrawDayClock(timeOfDay);
+
+    // 5. Obiettivo storia in alto a sinistra.
+    if (!m_objectiveText.empty()) {
+        DrawRectangle(16, 16, 380, 64, Fade(ui::theme::kIron, 0.82f));
+        DrawRectangleLines(16, 16, 380, 64, ui::theme::kGoldDim);
+        DrawText(m_objectiveTitle.c_str(), 28, 24, 18, ui::theme::kGoldBright);
+        DrawText(m_objectiveText.c_str(), 28, 48, 17, ui::theme::kBone);
+    }
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -136,6 +144,19 @@ void HUD::DrawCharacterPanel(const core::Character& c) const
     }
     DrawText(TextFormat(lang::Get("hud.weapon").c_str(), weaponName.c_str()),
              (int)(px + 16), (int)(py + 122), 18, ui::theme::kBone);
+    // CA da equipaggiamento e barra XP verso il prossimo livello.
+    DrawText(TextFormat(lang::Get("hud.armor_class").c_str(), c.ArmorClass()),
+             (int)(px + 190), (int)(py + 122), 18, ui::theme::kBone);
+    const int xpNow = core::Character::XpForLevel(c.level);
+    const int xpNext = core::Character::XpForLevel(c.level + 1);
+    const float xpFrac = xpNext > xpNow
+        ? std::clamp(static_cast<float>(c.xp - xpNow) /
+                     static_cast<float>(xpNext - xpNow), 0.0f, 1.0f) : 1.0f;
+    DrawRectangle((int)(px + 16), (int)(py + 148), (int)(panelW - 32), 12, kHPBack);
+    DrawRectangle((int)(px + 16), (int)(py + 148),
+                  (int)((panelW - 32) * xpFrac), 12, Color{ 240, 200, 90, 255 });
+    DrawText(TextFormat(lang::Get("hud.xp").c_str(), c.xp, xpNext),
+             (int)(px + 16), (int)(py + 148), 12, ui::theme::kBone);
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -480,6 +501,31 @@ void HUD::DrawCompass(const Camera3D& camera) const
     // sud (argento)
     DrawTriangleCCW(tipS, midR, midL, Color{ 120, 120, 140, 230 });
     DrawTriangleCCW(tipS, midR, { cx, cy }, Color{ 155, 155, 175, 230 });
+
+    // Ago quest dorato: punta alla meta della missione attiva,
+    // con la distanza scritta sotto la bussola. Il nord resta rosso.
+    if (m_questActive) {
+        const float qdx = m_questTarget.x - m_questPlayer.x;
+        const float qdz = m_questTarget.z - m_questPlayer.z;
+        const float questDist = sqrtf(qdx * qdx + qdz * qdz);
+        // Rotta rispetto al nord (-Z): est positivo, come i cardinali.
+        const float bearing = atan2f(qdx, -qdz);
+        const float questA = northTipA + bearing;
+        const Vector2 questTip = { cx + cosf(questA) * (Ri - 4.0f),
+                                   cy + sinf(questA) * (Ri - 4.0f) };
+        const float questPerp = questA + PI * 0.5f;
+        const Vector2 questL = { cx + cosf(questPerp) * 3.2f,
+                                 cy + sinf(questPerp) * 3.2f };
+        const Vector2 questR = { cx - cosf(questPerp) * 3.2f,
+                                 cy - sinf(questPerp) * 3.2f };
+        DrawTriangleCCW(questTip, questL, questR, Color{ 255, 190, 60, 255 });
+        DrawCircle((int)questTip.x, (int)questTip.y, 3, Color{ 255, 220, 120, 255 });
+        const char* distText = TextFormat(lang::Get("quest.distance").c_str(),
+                                          static_cast<int>(questDist + 0.5f));
+        const int distW = MeasureText(distText, 13);
+        DrawText(distText, (int)(cx - distW * 0.5f), (int)(cy + Ro + 8.0f), 13,
+                 Color{ 255, 200, 90, 255 });
+    }
 
     // ── Perno centrale con gem
     DrawCircle((int)cx, (int)cy, 7, Color{ 30, 25, 40, 255 });
