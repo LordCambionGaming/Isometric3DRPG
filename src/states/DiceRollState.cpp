@@ -97,6 +97,17 @@ DiceRollState::DiceRollState(Game* game, Mob* target)
     SetupGothicBoard();
 }
 
+DiceRollState::DiceRollState(Game* game, Mob* target, DiceRollOptions options)
+    : GameState(game)
+    , m_target(target)
+    , m_diceExpr({ 1, 20 })
+    , m_isCombatRoll(true)
+    , m_opts(std::move(options))
+{
+    m_type = GameStateType::DiceRoll;
+    SetupGothicBoard();
+}
+
 DiceRollState::DiceRollState(Game* game, core::DiceExpr expr)
     : GameState(game)
     , m_target(nullptr)
@@ -415,7 +426,11 @@ void DiceRollState::RenderGothic() {
     DrawCornerGem({ b.x + 14.0f, b.y + b.height - 14.0f });
     DrawCornerGem({ b.x + b.width - 14.0f, b.y + b.height - 14.0f });
 
-    // --- messaggio (nessun titolo) ---------------------------------------
+    // Titolo della prova D&D sopra la board, se chi l'ha aperta l'ha dato.
+    if (!m_opts.checkTitle.empty())
+        DrawTextCentered(font, m_opts.checkTitle.c_str(), cx, b.y - 48.0f, 30.0f, kGoldBright);
+
+    // --- messaggio -------------------------------------------------------
     const int have = (int)m_poolValues.size();
     std::string banner;
     Color bannerColor = kBone;
@@ -462,7 +477,11 @@ void DiceRollState::RenderGothic() {
                 }
                 break;
             case Phase::Free:
-                if (m_pool.count == 1) {
+                if (m_opts.summary && m_poolDone) {
+                    // Prova D&D: tiro + modificatore contro la CD, esito scritto.
+                    banner = m_opts.summary(m_poolValues);
+                    bannerColor = kGoldBright;
+                } else if (m_pool.count == 1) {
                     if (m_pool.sides == 20) {
                         std::string label = lang::Get("dice.normal");
                         if (m_result.result == core::CombatResult::CriticalSuccess) {
@@ -519,7 +538,7 @@ void DiceRollState::RenderGothic() {
 void DiceRollState::HandleInputGothic() {
     // Durante la pausa tra due lanci e dopo la fine di un attacco il dado non si puo' afferrare
     // (un attacco si lancia una volta sola: niente rilanci finche' non colpisci).
-    const bool lockedByCaller = m_opts.onFinish && m_opts.lockWhenDone && m_poolDone;
+    const bool lockedByCaller = (m_opts.onFinish || m_opts.onCheckFinish) && m_opts.lockWhenDone && m_poolDone;
     const bool locked = (m_pending != Pending::None) || (IsCombat() && m_combatDone) || lockedByCaller;
     if (!locked) {
         m_dice.HandleInput();
@@ -529,6 +548,15 @@ void DiceRollState::HandleInputGothic() {
     if (!m_dice.IsBusy() && !mustRollDamage &&
         (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm) ||
          core::KeyBindings::Pressed(core::KeyBindings::Action::Back))) {
+        if (m_opts.resumeSuspendedOnFinish) {
+            if (m_opts.onCheckFinish)
+                m_opts.onCheckFinish(m_poolDone,
+                                     m_poolValues.empty() ? 0 : m_poolValues[0]);
+            else if (m_opts.onCombatFinish)
+                m_opts.onCombatFinish(m_attackRolled, m_attackRolled && m_attackResult.isHit);
+            m_game->ResumeSuspendedState(); // Exit() applica il danno, poi il dungeon riprende
+            return;   // questo stato e' stato distrutto: non toccare i membri
+        }
         // Lo stato di destinazione si costruisce PRIMA di SetState: SetState distrugge questo oggetto.
         std::unique_ptr<GameState> next;
         if (m_opts.onFinish) next = m_opts.onFinish(m_poolDone ? m_poolValues : std::vector<int>{}, m_poolDone);

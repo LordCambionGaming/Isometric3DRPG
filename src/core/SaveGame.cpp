@@ -12,7 +12,7 @@ namespace {
 
 using Json = nlohmann::json;
 constexpr const char* kSavePath = "saves/quick_save.json";
-constexpr int kSaveVersion = 4; // v4: aggiunge world_seed (testo + numero)
+constexpr int kSaveVersion = 5; // v5: aggiunge il progresso delle torri dungeon
 
 Json WritePosition(Vector3 position) {
     return Json{ { "x", position.x }, { "y", position.y }, { "z", position.z } };
@@ -146,6 +146,23 @@ bool SaveGame::Exists() {
 bool SaveGame::Write(const SaveGameData& data) {
     try {
         std::filesystem::create_directories(std::filesystem::path(kSavePath).parent_path());
+        Json dungeon = Json::array();
+        for (const DungeonProgress& progress : data.dungeon) {
+            dungeon.push_back({
+                { "visited", progress.visited },
+                { "defeated_mask", progress.defeatedMask },
+                { "gate_open", progress.gateOpen },
+                { "crypt_looted", progress.cryptLooted },
+                { "ritual_looted", progress.ritualLooted },
+                { "floor3_looted", progress.floor3Looted },
+                { "floors_layout", 1 },
+                { "altar_looted", progress.altarLooted },
+                { "sword_taken", progress.swordTaken },
+                { "boss_defeated", progress.bossDefeated },
+                { "traps_revealed", progress.trapsRevealedMask },
+                { "traps_sprung", progress.trapsSprungMask }
+            });
+        }
         Json root = {
             { "version", kSaveVersion },
             { "player_position", WritePosition(data.playerPosition) },
@@ -153,6 +170,7 @@ bool SaveGame::Write(const SaveGameData& data) {
             { "world_seed", { { "text", data.worldSeedText }, { "value", data.worldSeedValue } } },
             { "character", WriteCharacter(data.character) },
             { "quests", { { "village_letter", static_cast<int>(data.quests.villageLetter) } } },
+            { "dungeon", dungeon },
             { "test_mob", data.hasTestMob ? Json{
                 { "position", WritePosition(data.testMobPosition) },
                 { "hp", data.testMobCurrentHP },
@@ -203,6 +221,40 @@ bool SaveGame::Read(SaveGameData& data) {
             if (questStatus < static_cast<int>(QuestStatus::NotStarted) ||
                 questStatus > static_cast<int>(QuestStatus::Completed)) return false;
             loaded.quests.villageLetter = static_cast<QuestStatus>(questStatus);
+        }
+
+        // Progresso torri: assente nei salvataggi vecchi, resta tutto a zero.
+        if (root.contains("dungeon") && root.at("dungeon").is_array()) {
+            const Json& dungeon = root.at("dungeon");
+            const std::size_t count = std::min(dungeon.size(), loaded.dungeon.size());
+            for (std::size_t i = 0; i < count; ++i) {
+                const Json& entry = dungeon.at(i);
+                if (!entry.is_object()) return false;
+                DungeonProgress& progress = loaded.dungeon[i];
+                progress.visited = entry.value("visited", false);
+                progress.defeatedMask = entry.value("defeated_mask", 0u) & 0xFFFu;
+                progress.gateOpen = entry.value("gate_open", false);
+                progress.cryptLooted = entry.value("crypt_looted", false);
+                progress.ritualLooted = entry.value("ritual_looted", false);
+                progress.floor3Looted = entry.value("floor3_looted", false);
+                progress.altarLooted = entry.value("altar_looted", false);
+                progress.swordTaken = entry.value("sword_taken", false);
+                progress.bossDefeated = entry.value("boss_defeated", false);
+                progress.trapsRevealedMask = entry.value("traps_revealed", 0u) & 0xFu;
+                progress.trapsSprungMask = entry.value("traps_sprung", 0u) & 0xFu;
+                if (!entry.contains("floors_layout")) {
+                    // Salvataggio della vecchia cripta a un livello: i bit
+                    // dei nemici non corrispondono ai piani, si riparte da
+                    // zero tenendo solo boss sconfitto, spada e altare.
+                    progress.defeatedMask = progress.bossDefeated ? (1u << 11) : 0u;
+                    progress.gateOpen = false;
+                    progress.cryptLooted = false;
+                    progress.ritualLooted = false;
+                    progress.floor3Looted = false;
+                    progress.trapsRevealedMask = 0;
+                    progress.trapsSprungMask = 0;
+                }
+            }
         }
 
         const Json& mob = root.at("test_mob");

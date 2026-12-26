@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
 #include <raylib.h>
@@ -41,6 +42,21 @@ public:
     void SetOccupiedTiles(const std::vector<Vector3>& mobPositions);
     void SetStructureBounds(const std::vector<Rectangle>& bounds);
 
+    // Caselle rialzate calpestabili sopra le strutture: la scalinata e il
+    // pianerottolo davanti al portone di ogni boss tower. Hanno una quota
+    // propria (sopra il terreno) e restano camminabili anche se cadono
+    // dentro i confini di una struttura.
+    struct RaisedTile {
+        int x;
+        int z;
+        float height; // quota assoluta della superficie
+    };
+    void SetRaisedTiles(const std::vector<RaisedTile>& tiles);
+
+    // Quota calpestabile di una casella: quella rialzata se c'e',
+    // altrimenti la quota del terreno.
+    float GetTileHeight(int tileX, int tileZ) const;
+
 private:
     World* m_world;
     float m_maxStepHeight;
@@ -48,6 +64,7 @@ private:
     // Tiles currently occupied by NPCs or mobs.
     std::unordered_set<std::int64_t> m_occupiedTiles;
     std::vector<Rectangle> m_structureBounds;
+    std::unordered_map<std::int64_t, float> m_raisedTiles;
 
     // A* helpers
     struct Node {

@@ -20,6 +20,8 @@
 #include "states/VillageInteriorState.h"
 
 #include "states/ForestEncounterState.h"
+#include "states/DungeonState.h"
+#include "world/DungeonTowers.h"
 
 #include "entities/Player.h"
 #include "entities/Chicken.h"
@@ -378,6 +380,23 @@ void Game::SetState(std::unique_ptr<GameState> state) {
 
 
 
+void Game::OpenOverlayState(std::unique_ptr<GameState> overlay) {
+    if (m_suspendedState) return; // un solo livello di sospensione
+    m_suspendedState = std::move(m_gameState); // niente Exit: resta vivo
+    m_gameState = std::move(overlay);
+    m_stateChangedThisFrame = true;
+    if (m_gameState) m_gameState->Enter();
+}
+
+bool Game::ResumeSuspendedState() {
+    if (!m_suspendedState) return false;
+    if (m_gameState) m_gameState->Exit(); // qui la board applica il danno
+    m_gameState = std::move(m_suspendedState);
+    m_stateChangedThisFrame = true;
+    if (m_gameState) m_gameState->Enter(); // DungeonState riconosce la ripresa
+    return true;
+}
+
 void Game::Shutdown() {
 
     if (m_gameState) {
@@ -396,6 +415,9 @@ void Game::Shutdown() {
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
     m_inForestEncounter = false;
+    m_dungeonProgress = {};
+    m_dungeonEntrancesReady = false;
+    m_activeDungeonTower = -1;
 
     if (m_world) m_world.reset();
 
@@ -784,7 +806,7 @@ void Game::AdvanceSessionLoading(float deltaTime) {
 
     // Ultimo passo: collega il villaggio alla navigazione, poi si entra in gioco.
 
-    m_navigation.SetStructureBounds(m_village->CollisionBounds());
+    RefreshNavigationBounds();
 
     m_navigation.SetOccupiedTiles(m_village->NpcPositions());
 
@@ -848,6 +870,8 @@ void Game::FinishSessionLoading() {
         }
 
         m_questLog = m_pendingSaveData.quests;
+        m_dungeonProgress = m_pendingSaveData.dungeon;
+        m_dungeonEntrancesReady = false;
 
         SetupPlayerVisuals();
 
@@ -1077,7 +1101,10 @@ bool Game::SaveGame() {
 
     data.quests = m_questLog;
 
-    data.playerPosition = m_player->GetPosition();
+    // Se salvi dentro una cripta, la posizione salvata e' quella fuori
+    // dalla torre: le coordinate locali del dungeon non devono finire nel file.
+    data.playerPosition = IsInDungeon() ? m_exteriorPosition : m_player->GetPosition();
+    data.dungeon = m_dungeonProgress;
 
     data.worldSeedText = m_worldSeedText;
     data.worldSeedValue = m_worldSeedValue;
@@ -1309,7 +1336,7 @@ std::unique_ptr<Chicken> Game::CreateChicken(Vector3 pos, float facingDeg) {
         }
         const float cx = (static_cast<float>(toX) + 0.5f) * ts;
         const float cz = (static_cast<float>(toZ) + 0.5f) * ts;
-        outY = m_world->GetHeightAt(cx, cz);
+        outY = m_navigation.GetTileHeight(toX, toZ); (void)cx; (void)cz;
         return true;
     });
     return chicken;
@@ -1335,6 +1362,177 @@ std::size_t Game::CountAliveEnemies() const {
         if (m && m->IsAlive() && m->GetType() == MobType::Enemy) ++count;
     }
     return count;
+}
+
+
+// Confini che il pathfinding non deve attraversare: edifici dei villaggi
+// piu' il basamento di ogni boss tower (11x11 metri attorno al centro).
+// L'unica via per arrivare al portone e' la scalinata sul fronte: le sue
+// caselle sono rialzate (quota propria sopra il terreno) e calpestabili,
+// dal suolo fino al pianerottolo davanti alla porta.
+void Game::RefreshNavigationBounds() {
+    std::vector<Rectangle> bounds = m_village ? m_village->CollisionBounds()
+                                              : std::vector<Rectangle>{};
+    std::vector<NavigationSystem::RaisedTile> raised;
+    if (m_village && m_world) {
+        for (int i = 0; i < dungeon::TowerCount(); ++i) {
+            const Vector3 base = DungeonEntrancePosition(i);
+            bounds.push_back({ base.x - 5.5f, base.z - 5.5f, 11.0f, 11.0f });
+            // Scalinata in coordinate locali alla torre (+Z = fronte):
+            // larga 3 caselle, dal pianerottolo (dz 5, quota basamento)
+            // giu' fino al suolo (dz 11). Le quote seguono i gradini
+            // disegnati in RenderTower: soglia a 2.25 sopra il terreno.
+            const float yaw = DungeonTowerYaw(i) * DEG2RAD;
+            const int cosY = static_cast<int>(std::round(std::cos(yaw)));
+            const int sinY = static_cast<int>(std::round(std::sin(yaw)));
+            const int centerTileX = static_cast<int>(std::floor(base.x));
+            const int centerTileZ = static_cast<int>(std::floor(base.z));
+            for (int dz = 5; dz <= 11; ++dz) {
+                const float localHeight =
+                    std::clamp((11.5f - static_cast<float>(dz)) * 0.375f, 0.0f, 2.25f);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    raised.push_back({ centerTileX + dx * cosY + dz * sinY,
+                                       centerTileZ - dx * sinY + dz * cosY,
+                                       base.y + localHeight });
+                }
+            }
+        }
+    }
+    m_navigation.SetStructureBounds(bounds);
+    m_navigation.SetRaisedTiles(raised);
+}
+
+std::string Game::DungeonTowerName(int towerIndex) const {
+    return lang::Get(dungeon::Tower(towerIndex).nameKey);
+}
+
+Color Game::DungeonTowerColor(int towerIndex) const {
+    return dungeon::Tower(towerIndex).accent;
+}
+
+// Posizione di una torre nel mondo: l'offset lo decide il seed, qui si cerca
+// solo il punto asciutto e libero piu' vicino (niente acqua, villaggio o strada).
+Vector3 Game::DungeonEntrancePosition(int towerIndex) {
+    towerIndex = std::clamp(towerIndex, 0, dungeon::TowerCount() - 1);
+    if (!m_dungeonEntrancesReady && m_village && m_world) {
+        m_dungeonEntrancesReady = true;
+        const Vector3 center = m_village->CenterPosition();
+        for (int i = 0; i < dungeon::TowerCount(); ++i) {
+            const auto offset = dungeon::TowerOffset(m_worldSeedValue, i);
+            // Centro esatto di un blocco: la torre sta a squadra con la griglia.
+            const float wantX = std::floor(center.x + offset.first) + 0.5f;
+            const float wantZ = std::floor(center.z + offset.second) + 0.5f;
+            Vector3 best{ wantX, m_world->GetHeightAt(wantX, wantZ), wantZ };
+            bool found = false;
+            // La torre non puo' stare su una strada ne' addosso a una strada:
+            // niente caselle stradali entro 13 metri dal centro (basamento,
+            // scalinata e margine). Si riprova ad anelli crescenti attorno
+            // al punto del seed: deterministico, stesso seed stessa torre.
+            auto roadTooClose = [&](float x, float z) {
+                const int cx = static_cast<int>(std::floor(x));
+                const int cz = static_cast<int>(std::floor(z));
+                for (int dz = -13; dz <= 13; ++dz)
+                    for (int dx = -13; dx <= 13; ++dx) {
+                        if (dx * dx + dz * dz > 13 * 13) continue;
+                        if (m_world->IsRoadTile(cx + dx, cz + dz)) return true;
+                    }
+                return false;
+            };
+            for (int radius = 0; radius <= 48 && !found; ++radius) {
+                for (int dz = -radius; dz <= radius && !found; ++dz) {
+                    for (int dx = -radius; dx <= radius && !found; ++dx) {
+                        if (std::abs(dx) != radius && std::abs(dz) != radius) continue;
+                        const float x = wantX + dx, z = wantZ + dz;
+                        const float fromCenterX = x - center.x, fromCenterZ = z - center.z;
+                        if (fromCenterX * fromCenterX + fromCenterZ * fromCenterZ < 18.0f * 18.0f) continue;
+                        if (m_world->IsWaterAt(x, z)) continue;
+                        float flatH = 0.0f;
+                        if (m_world->GetFlattenedHeight(x, z, flatH)) continue; // dentro un villaggio
+                        if (roadTooClose(x, z)) continue; // mai su un percorso
+                        bool overlapsTower = false;
+                        for (int j = 0; j < i; ++j) {
+                            const Vector3 other = m_dungeonEntrances[static_cast<std::size_t>(j)];
+                            const float ox = x - other.x, oz = z - other.z;
+                            if (ox * ox + oz * oz < 34.0f * 34.0f) overlapsTower = true;
+                        }
+                        if (overlapsTower) continue;
+                        best = { x, m_world->GetHeightAt(x, z), z };
+                        found = true;
+                    }
+                }
+            }
+            // Appiattimento come i villaggi: raggio 17, bordo irregolare,
+            // quota 6.0. La torre non diventa un centro villaggio (niente
+            // NPC), ma un sentiero sterrato la raggiunge: registriamo il
+            // piede della scalinata come arrivo della rete stradale e il
+            // basamento come ostacolo, cosi' le strade future la aggirano
+            // e un percorso porta dal villaggio/strada piu' vicino alla porta.
+            best.y = 6.0f;
+            m_world->FlattenAreaLikeVillage(best.x, best.z, 17.0f);
+            m_dungeonEntrances[static_cast<std::size_t>(i)] = best;
+            const float rawYaw = std::atan2(center.x - best.x, center.z - best.z);
+            const float yaw = std::round(rawYaw / (3.14159265f * 0.5f)) * (3.14159265f * 0.5f);
+            m_world->AddRoadObstacle({ best.x - 6.5f, best.z - 6.5f, 13.0f, 13.0f });
+            m_world->AddRoadEndpoint(best.x + std::sin(yaw) * 13.0f,
+                                     best.z + std::cos(yaw) * 13.0f);
+        }
+    }
+    return m_dungeonEntrances[static_cast<std::size_t>(towerIndex)];
+}
+
+float Game::DungeonTowerYaw(int towerIndex) {
+    const Vector3 base = DungeonEntrancePosition(towerIndex);
+    const Vector3 center = m_village ? m_village->CenterPosition() : base;
+    const float raw = std::atan2(center.x - base.x, center.z - base.z) * RAD2DEG;
+    return std::round(raw / 90.0f) * 90.0f; // a squadra, mai storta
+}
+
+Vector3 Game::DungeonDoorPosition(int towerIndex) {
+    const Vector3 base = DungeonEntrancePosition(towerIndex);
+    const float yaw = DungeonTowerYaw(towerIndex) * DEG2RAD;
+    // Sul pianerottolo in cima alla scalinata, davanti al portone
+    // (fronte locale +Z della torre, soglia 2.25 sopra il terreno).
+    return { base.x + std::sin(yaw) * 5.0f, base.y + 2.25f,
+             base.z + std::cos(yaw) * 5.0f };
+}
+
+bool Game::NearDungeonDoor(int towerIndex, Vector3 pos) {
+    const Vector3 door = DungeonDoorPosition(towerIndex);
+    const float dx = pos.x - door.x, dz = pos.z - door.z;
+    return dx * dx + dz * dz <= 1.7f * 1.7f; // solo in cima alla scalinata
+}
+
+void Game::EnterDungeon(int towerIndex) {
+    if (!m_player || !m_world) return;
+    if (m_gameState && m_gameState->GetType() != GameStateType::Playing) return;
+    m_activeDungeonTower = std::clamp(towerIndex, 0, dungeon::TowerCount() - 1);
+    // Da qui in poi il mondo esterno resta congelato: salviamo dove eravamo
+    // e dove guardava la camera, per tornare esattamente li' all'uscita.
+    m_exteriorPosition = m_player->GetPosition();
+    if (m_camera) {
+        m_exteriorCameraTarget = m_camera->GetTarget();
+        m_exteriorCameraRotation = m_camera->GetRotation();
+        m_exteriorCameraZoom = m_camera->GetZoom();
+        // Camera centrata sul player all'ingresso della cripta.
+        m_camera->SetView(Vector3{ 0.0f, 0.8f, 6.0f }, 3.14159265f * 0.5f, 1.25f);
+        m_camera->CenterOn(Vector3{ 0.0f, 0.8f, 6.0f });
+    }
+    m_player->StopMovement({ 0.0f, 0.0f, 6.0f });
+    m_world->SetPlayerPosition(m_exteriorPosition); // lo streaming resta fuori
+    m_interactionMenu.Close();
+    SetState(std::make_unique<DungeonState>(this, m_activeDungeonTower));
+}
+
+void Game::ExitDungeon() {
+    if (m_gameState && m_gameState->GetType() != GameStateType::Dungeon) return;
+    m_activeDungeonTower = -1;
+    if (m_player) m_player->StopMovement(m_exteriorPosition);
+    if (m_world) m_world->SetPlayerPosition(m_exteriorPosition);
+    if (m_camera) {
+        m_camera->SetView(m_exteriorCameraTarget, m_exteriorCameraRotation, m_exteriorCameraZoom);
+        m_camera->FollowTarget(m_exteriorPosition);
+    }
+    SetState(std::make_unique<PlayingState>(this));
 }
 
 void Game::UpdateWildChickenSpawner(float dt) {
@@ -1464,6 +1662,9 @@ void Game::ResetGameSession() {
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
     m_inForestEncounter = false;
+    m_dungeonProgress = {};
+    m_dungeonEntrancesReady = false;
+    m_activeDungeonTower = -1;
 
     m_village.reset();
 
@@ -1525,6 +1726,8 @@ void Game::Update(float deltaTime) {
 
          m_gameState->GetType() == GameStateType::ForestEncounter ||
 
+         m_gameState->GetType() == GameStateType::Dungeon ||
+
          // Durante il caricamento il villaggio/i confini di navigazione non sono ancora pronti
 
          // (SetStructureBounds e' l'ultimo passo di AdvanceSessionLoading): simulare NPC/mondo/camera
@@ -1556,7 +1759,13 @@ void Game::Update(float deltaTime) {
             float flatH = 0.0f;
             const bool inVillage = m_world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
             const bool onRoad = m_world->IsRoadTile(tx, tz);
-            if (!inVillage && !onRoad && m_world->GetBiomeAt(pPos.x, pPos.z) == static_cast<int>(BiomeType::Forest)) {
+            bool nearTower = false;
+            for (int i = 0; i < dungeon::TowerCount(); ++i) {
+                const Vector3 t = DungeonEntrancePosition(i);
+                const float tdx = pPos.x - t.x, tdz = pPos.z - t.z;
+                if (tdx * tdx + tdz * tdz < 9.0f * 9.0f) nearTower = true;
+            }
+            if (!nearTower && !inVillage && !onRoad && m_world->GetBiomeAt(pPos.x, pPos.z) == static_cast<int>(BiomeType::Forest)) {
                 EnterForestEncounter();
                 return;
             }
@@ -1621,7 +1830,7 @@ if (added) {
 
     m_world->UpdateRoadNetwork(villageUpdatePlayerPos);
 
-    m_navigation.SetStructureBounds(m_village->CollisionBounds());
+    RefreshNavigationBounds();
 
 }
 
@@ -1688,8 +1897,9 @@ void Game::Render() {
     const bool interiorVisible = stateType == GameStateType::VillageInterior || interiorDialogue;
     const bool forestVisible = (stateType == GameStateType::ForestEncounter) ||
                                (stateType == GameStateType::Inventory && m_inForestEncounter);
+    const bool dungeonVisible = stateType == GameStateType::Dungeon;
 
-    if (interiorVisible || forestVisible) m_renderer->SetClearColor(BLACK);
+    if (interiorVisible || forestVisible || dungeonVisible) m_renderer->SetClearColor(BLACK);
 
     else if (m_lightingSystem) m_renderer->SetClearColor(m_lightingSystem->GetSkyColor());
 
@@ -1707,17 +1917,29 @@ void Game::Render() {
 
          (m_gameState->GetType() == GameStateType::VillageDialogue && !interiorDialogue));
 
-    if (((worldVisible && m_world) || (interiorVisible && m_village) || forestVisible) && m_camera) {
+    if (((worldVisible && m_world) || (interiorVisible && m_village) || forestVisible || dungeonVisible) && m_camera) {
 
         const Camera3D camera = m_camera->GetCamera();
 
-        if (m_lightingSystem && !interiorVisible && !forestVisible) {
+        if (m_lightingSystem && !interiorVisible && !forestVisible && !dungeonVisible) {
 
     m_lightingSystem->BeginShadowPass(m_player ? m_player->GetPosition() : camera.target);
 
     m_world->Render(false);                         // solo opachi, l'acqua non fa ombra
 
     if (m_village) m_village->Render(*m_world, m_player ? m_player->GetPosition() : camera.target);
+
+    if (m_player) {
+        const Vector3 pPos = m_player->GetPosition();
+        for (int i = 0; i < dungeon::TowerCount(); ++i) {
+            const Vector3 base = DungeonEntrancePosition(i);
+            const float dx = pPos.x - base.x, dz = pPos.z - base.z;
+            if (dx * dx + dz * dz > 170.0f * 170.0f) continue;
+            const float towerYaw = DungeonTowerYaw(i);
+            dungeon::RenderTower(this, base, towerYaw, i,
+                m_dungeonProgress[static_cast<std::size_t>(i)].bossDefeated);
+        }
+    }
 
     if (m_player) m_player->Render();
 
@@ -1739,7 +1961,15 @@ void Game::Render() {
 
 
 
-        if (forestVisible) {
+        if (dungeonVisible) {
+
+            const Ray hoverRay = GetMouseRay(GetMousePosition(), camera);
+            DungeonState::RenderDungeon(this, hoverRay);
+            if (m_player) m_player->Render();
+            if (auto* dungeonState = dynamic_cast<DungeonState*>(m_gameState.get()))
+                dungeonState->RenderEnemies(camera);
+
+        } else if (forestVisible) {
 
             const Vector3 playerPosition = m_player ? m_player->GetPosition() : camera.target;
             const Ray hoverRay = GetMouseRay(GetMousePosition(), camera);
@@ -1766,6 +1996,19 @@ void Game::Render() {
             if (m_village) m_village->Render(*m_world,
 
                 m_player ? m_player->GetPosition() : camera.target);
+
+            // Boss tower: altissime, si disegnano anche da lontano.
+            if (m_player) {
+                const Vector3 pPos = m_player->GetPosition();
+                for (int i = 0; i < dungeon::TowerCount(); ++i) {
+                    const Vector3 base = DungeonEntrancePosition(i);
+                    const float dx = pPos.x - base.x, dz = pPos.z - base.z;
+                    if (dx * dx + dz * dz > 170.0f * 170.0f) continue;
+                    const float towerYaw = DungeonTowerYaw(i);
+                    dungeon::RenderTower(this, base, towerYaw, i,
+                        m_dungeonProgress[static_cast<std::size_t>(i)].bossDefeated);
+                }
+            }
 
             if (m_hoveredNpc) {
 
@@ -1814,7 +2057,7 @@ void Game::Render() {
 
             const int tz = m_hoverTileZ;
 
-            const float surfaceY = m_world->GetHeightAt(tx + 0.5f, tz + 0.5f) + 0.05f;
+            const float surfaceY = m_navigation.GetTileHeight(tx, tz) + 0.05f;
 
             const Vector3 p0 = { static_cast<float>(tx), surfaceY, static_cast<float>(tz) };
 
@@ -1855,6 +2098,14 @@ void Game::Render() {
         if (worldVisible && m_hud && m_player) {
 
             m_hud->Render(*m_player, camera, m_lightingSystem.get());
+
+            for (int i = 0; i < dungeon::TowerCount(); ++i) {
+                if (!NearDungeonDoor(i, m_player->GetPosition())) continue;
+                const std::string label = lang::Get("dungeon.enter_prompt") + DungeonTowerName(i);
+                ui::theme::DrawTextCentered(ui::theme::UIFont(), label.c_str(),
+                    GetScreenWidth() * 0.5f, GetScreenHeight() - 110.0f, 24.0f,
+                    ui::theme::kGoldBright);
+            }
 
         }
 
@@ -2016,6 +2267,8 @@ void Game::Render() {
 
         m_gameState->GetType() == GameStateType::VillageInterior ||
 
+        m_gameState->GetType() == GameStateType::Dungeon ||
+
         m_gameState->GetType() == GameStateType::Loading);
 
     if (m_camera && !modalOpen){ 
@@ -2027,6 +2280,15 @@ void Game::Render() {
 
 
     if (m_camera && m_world && m_player && m_gameState && m_gameState->GetType() == GameStateType::Playing) {
+
+        if (IsKeyPressed(KEY_E)) {
+            for (int i = 0; i < dungeon::TowerCount(); ++i) {
+                if (NearDungeonDoor(i, m_player->GetPosition())) {
+                    EnterDungeon(i);
+                    return;
+                }
+            }
+        }
 
         const Ray ray = GetMouseRay(GetMousePosition(), m_camera->GetCamera());
 
@@ -2102,7 +2364,7 @@ void Game::Render() {
 
                 pathWithHeight.emplace_back(tile.x, tile.z,
 
-                    m_world->GetHeightAt(tile.x + 0.5f, tile.z + 0.5f));
+                    m_navigation.GetTileHeight(tile.x, tile.z));
 
             }
 
@@ -2168,7 +2430,7 @@ void Game::Render() {
 
                     pathWithHeight.emplace_back(tile.x, tile.z,
 
-                        m_world->GetHeightAt(tile.x + 0.5f, tile.z + 0.5f));
+                        m_navigation.GetTileHeight(tile.x, tile.z));
 
                 }
 
@@ -2206,7 +2468,9 @@ void Game::Render() {
 
             const int tz = (int)std::floor(point.z);
 
-            const float surfaceY = m_world->GetHeightAt(tx + 0.5f, tz + 0.5f);
+            // Quota calpestabile vera: sui gradini della scalinata e' quella
+            // rialzata, cosi' cliccando uno scalino lo evidenzi e ci sali.
+            const float surfaceY = m_navigation.GetTileHeight(tx, tz);
 
 
 
@@ -2365,7 +2629,7 @@ void Game::Render() {
 
                             for (const auto& t : path) {
 
-                                float h = m_world->GetHeightAt(t.x + 0.5f, t.z + 0.5f);
+                                float h = m_navigation.GetTileHeight(t.x, t.z);
 
                                 pathWithY.emplace_back(t.x, t.z, h);
 
@@ -2394,6 +2658,22 @@ void Game::Render() {
                 const int buildingIndex = m_village->BuildingDoorAtTile(bestTileX, bestTileZ);
 
                 requestBuildingEntry(buildingIndex);
+
+            } else if ([&]() {
+                for (int i = 0; i < dungeon::TowerCount(); ++i) {
+                    const Vector3 door = DungeonDoorPosition(i);
+                    const float cdx = (bestTileX + 0.5f) - door.x;
+                    const float cdz = (bestTileZ + 0.5f) - door.z;
+                    if (cdx * cdx + cdz * cdz <= 2.2f * 2.2f &&
+                        NearDungeonDoor(i, m_player->GetPosition())) {
+                        EnterDungeon(i);
+                        return true;
+                    }
+                }
+                return false;
+            }()) {
+
+                return;
 
             } else {
 
@@ -2429,7 +2709,7 @@ void Game::Render() {
 
                     for (const auto& t : path) {
 
-                        const float h = m_world->GetHeightAt(t.x + 0.5f, t.z + 0.5f);
+                        const float h = m_navigation.GetTileHeight(t.x, t.z);
 
                         pathWithY.emplace_back(t.x, t.z, h);
 

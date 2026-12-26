@@ -100,11 +100,31 @@ void NavigationSystem::SetStructureBounds(const std::vector<Rectangle>& bounds)
     m_structureBounds = bounds;
 }
 
+void NavigationSystem::SetRaisedTiles(const std::vector<RaisedTile>& tiles)
+{
+    m_raisedTiles.clear();
+    for (const RaisedTile& tile : tiles) {
+        m_raisedTiles[MakeTileKey(tile.x, tile.z)] = tile.height;
+    }
+}
+
+float NavigationSystem::GetTileHeight(int tileX, int tileZ) const
+{
+    const auto it = m_raisedTiles.find(MakeTileKey(tileX, tileZ));
+    if (it != m_raisedTiles.end()) return it->second;
+    if (!m_world) return 0.0f;
+    return m_world->GetHeightAt(tileX + 0.5f, tileZ + 0.5f);
+}
+
 bool NavigationSystem::IsTileBlocked(int tileX, int tileZ) const
 {
     if (!m_world) {
         return true;
     }
+
+    // Le caselle rialzate (scalinata/pianerottolo) si calpestano anche se
+    // stanno sopra una struttura: non sono mai bloccate.
+    if (m_raisedTiles.count(MakeTileKey(tileX, tileZ)) != 0) return false;
 
     // Water and future obstacles are handled through World.
     const float tx = tileX + 0.5f;
@@ -131,12 +151,7 @@ bool NavigationSystem::IsWalkable(int tileX, int tileZ) const
         return false;
     }
 
-    const float tileCenterX = tileX + 0.5f;
-    const float tileCenterZ = tileZ + 0.5f;
-
-    const float height = m_world->GetHeightAt(tileCenterX, tileCenterZ);
-
-    return height >= 0.0f;
+    return GetTileHeight(tileX, tileZ) >= 0.0f;
 }
 
 bool NavigationSystem::CanTraverse(
@@ -163,7 +178,12 @@ bool NavigationSystem::CanTraverse(
     const float fromCenterZ = fromZ + 0.5f;
     const float toCenterX = toX + 0.5f;
     const float toCenterZ = toZ + 0.5f;
+    // Tra due caselle rialzate (gradini/pianerottolo) si passa anche se il
+    // segmento attraversa il bordo della struttura sotto di loro.
+    const bool fromRaised = m_raisedTiles.count(MakeTileKey(fromX, fromZ)) != 0;
+    const bool toRaised = m_raisedTiles.count(MakeTileKey(toX, toZ)) != 0;
     for (const Rectangle& bounds : m_structureBounds) {
+        if (fromRaised && toRaised) break;
         if (fromX != toX) {
             if (fromCenterZ >= bounds.y && fromCenterZ <= bounds.y + bounds.height &&
                 std::max(fromCenterX, toCenterX) > bounds.x &&
@@ -175,13 +195,14 @@ bool NavigationSystem::CanTraverse(
         }
     }
 
-    const float fromHeight =
-        m_world->GetHeightAt(fromCenterX, fromCenterZ);
-
-    const float toHeight =
-        m_world->GetHeightAt(toCenterX, toCenterZ);
-
+    const float fromHeight = GetTileHeight(fromX, fromZ);
+    const float toHeight = GetTileHeight(toX, toZ);
     const float delta = toHeight - fromHeight;
+
+    // Sulla scalinata si sale e si scende solo dai gradini: dai lati c'e' il
+    // parapetto, quindi niente ingresso laterale a meta' scala (solo sui
+    // primi gradini bassi, dove il dislivello e' piccolo).
+    if (fromRaised != toRaised && std::fabs(delta) > 0.75f) return false;
 
     // Both ascent and descent are limited by m_maxStepHeight so entities cannot
     // walk straight off cliffs or drop multiple blocks in a single step.
@@ -198,16 +219,8 @@ float NavigationSystem::CalculateMovementCost(
         return 1.0f;
     }
 
-    const float fromCenterX = fromX + 0.5f;
-    const float fromCenterZ = fromZ + 0.5f;
-    const float toCenterX = toX + 0.5f;
-    const float toCenterZ = toZ + 0.5f;
-
-    const float fromHeight =
-        m_world->GetHeightAt(fromCenterX, fromCenterZ);
-
-    const float toHeight =
-        m_world->GetHeightAt(toCenterX, toCenterZ);
+    const float fromHeight = GetTileHeight(fromX, fromZ);
+    const float toHeight = GetTileHeight(toX, toZ);
 
     const float delta = toHeight - fromHeight;
 

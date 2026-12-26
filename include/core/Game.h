@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 #include <utility>
@@ -8,6 +10,7 @@
 #include "entities/Player.h"
 #include "navigation/NavigationSystem.h"
 #include "core/CombatSystem.h"
+#include "core/DungeonProgress.h"
 #include "core/QuestLog.h"
 #include "core/SaveGame.h"
 #include "world/WorldSeed.h"
@@ -55,6 +58,23 @@ public:
     void EnterForestEncounter();
     void ExitForestEncounter(bool forwardShortcut);
     bool IsInForestEncounter() const { return m_inForestEncounter; }
+    // Torri dungeon: ingresso dal mondo, uscita, progresso per torre.
+    void EnterDungeon(int towerIndex);
+    void ExitDungeon();
+    bool IsInDungeon() const { return m_activeDungeonTower >= 0; }
+    int GetActiveDungeonTower() const { return m_activeDungeonTower; }
+    core::DungeonProgress& GetDungeonProgress(int towerIndex) {
+        return m_dungeonProgress[static_cast<std::size_t>(std::clamp(towerIndex, 0, 4))];
+    }
+    std::string DungeonTowerName(int towerIndex) const;
+    Color DungeonTowerColor(int towerIndex) const;
+    Vector3 DungeonEntrancePosition(int towerIndex);
+    // Orientamento della torre: sempre a squadra con la griglia (0/90/180/270),
+    // col portone rivolto verso il villaggio. Mai storta.
+    float DungeonTowerYaw(int towerIndex);
+    // Punto davanti al portone: l'unico da cui si entra nel dungeon.
+    Vector3 DungeonDoorPosition(int towerIndex);
+    bool NearDungeonDoor(int towerIndex, Vector3 pos);
     std::vector<std::unique_ptr<Mob>>& GetForestEncounterMobs() { return m_forestMobs; }
     void Run();
     void Shutdown();
@@ -62,6 +82,11 @@ public:
     bool IsRunning() const { return m_isRunning; }
     void RequestExit() { m_isRunning = false; }
     void SetState(std::unique_ptr<GameState> state);
+    // Stato "sopra" (board dadi, inventario) senza distruggere quello sotto:
+    // il dungeon resta sospeso e riprende identico alla chiusura.
+    void OpenOverlayState(std::unique_ptr<GameState> overlay);
+    bool ResumeSuspendedState();
+    bool HasSuspendedState() const { return m_suspendedState != nullptr; }
 
     Renderer* GetRenderer() const { return m_renderer.get(); }
     Camera3DController* GetCamera() const { return m_camera.get(); }
@@ -83,6 +108,7 @@ private:
     void Render();
     void HandleInput();
     void FinishSessionLoading();
+    void RefreshNavigationBounds(); // villaggi + basi delle torri
 
     bool m_isRunning;
     bool m_debugMode;
@@ -94,6 +120,7 @@ private:
     bool m_cameraLocked = true;
 
     std::unique_ptr<GameState> m_gameState;
+    std::unique_ptr<GameState> m_suspendedState; // dungeon sotto board/inventario
     std::unique_ptr<Renderer> m_renderer;
     std::unique_ptr<Camera3DController> m_camera;
     std::unique_ptr<World> m_world;
@@ -146,6 +173,12 @@ private:
     bool m_inForestEncounter = false;
     Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
     std::vector<std::unique_ptr<Mob>> m_forestMobs;
+    // Progresso permanente delle 5 torri e loro posizioni (dal seed,
+    // calcolate una volta per sessione alla prima richiesta).
+    std::array<core::DungeonProgress, 5> m_dungeonProgress{};
+    std::array<Vector3, 5> m_dungeonEntrances{};
+    bool m_dungeonEntrancesReady = false;
+    int m_activeDungeonTower = -1;
     std::vector<std::unique_ptr<Chicken>> m_wildChickens;
     float m_chickenSpawnTimer = 4.0f;
     unsigned int m_chickenSpawnRng = 0xC0FFEE42u;

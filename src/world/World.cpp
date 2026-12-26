@@ -440,6 +440,7 @@ void World::SetSeed(unsigned int seed) {
     m_roadHeights.clear();
     m_builtRoadEdges.clear();
     m_roadObstacles.clear();
+    m_extraRoadObstacles.clear();
     m_villageCenters.clear();
     m_flattenAreas.clear();
     GenerateInitialChunks();
@@ -538,6 +539,14 @@ bool World::GetFlattenedHeight(float wx, float wz, float& outHeight) const {
 }
 
 void World::ForceDryArea(float centerX, float centerZ, float radius) {
+    FlattenAreaImpl(centerX, centerZ, radius, true);
+}
+
+void World::FlattenAreaLikeVillage(float centerX, float centerZ, float radius) {
+    FlattenAreaImpl(centerX, centerZ, radius, false);
+}
+
+void World::FlattenAreaImpl(float centerX, float centerZ, float radius, bool registerVillageCenter) {
     float villageHeight = 6.0f;
     bool exists = false;
     for (auto& fa : m_flattenAreas) {
@@ -546,7 +555,7 @@ void World::ForceDryArea(float centerX, float centerZ, float radius) {
     }
     if (!exists) {
         m_flattenAreas.push_back({centerX, centerZ, radius, villageHeight});
-        m_villageCenters.push_back({centerX, centerZ});
+        if (registerVillageCenter) m_villageCenters.push_back({centerX, centerZ});
     }
 
     for (auto& pair : m_chunks) {
@@ -616,12 +625,32 @@ void World::SetRoadObstacles(const std::vector<Rectangle>& obstacles) {
     m_roadObstacles = obstacles;
 }
 
+void World::AddRoadObstacle(Rectangle obstacle) {
+    for (const Rectangle& r : m_extraRoadObstacles)
+        if (r.x == obstacle.x && r.y == obstacle.y) return;
+    m_extraRoadObstacles.push_back(obstacle);
+}
+
+void World::AddRoadEndpoint(float x, float z) {
+    for (const Vector2& c : m_villageCenters) {
+        const float dx = c.x - x, dz = c.y - z;
+        if (dx * dx + dz * dz < 4.0f) return; // gia' registrato
+    }
+    m_villageCenters.push_back({ x, z });
+}
+
 bool World::IsTileBlockedForRoad(int worldX, int worldZ) const {
     const float minX = worldX * m_config.tileSize;
     const float maxX = minX + m_config.tileSize;
     const float minZ = worldZ * m_config.tileSize;
     const float maxZ = minZ + m_config.tileSize;
     for (const Rectangle& r : m_roadObstacles) {
+        if (maxX > r.x && minX < r.x + r.width &&
+            maxZ > r.y && minZ < r.y + r.height) {
+            return true;
+        }
+    }
+    for (const Rectangle& r : m_extraRoadObstacles) {
         if (maxX > r.x && minX < r.x + r.width &&
             maxZ > r.y && minZ < r.y + r.height) {
             return true;
@@ -739,6 +768,12 @@ void World::BuildRoadEdge(int idxA, int idxB) {
     const float boundMinZ = minZ * m_config.tileSize;
     const float boundMaxZ = maxZ * m_config.tileSize;
     for (const Rectangle& r : m_roadObstacles) {
+        if (r.x + r.width >= boundMinX && r.x <= boundMaxX &&
+            r.y + r.height >= boundMinZ && r.y <= boundMaxZ) {
+            localObstacles.push_back(r);
+        }
+    }
+    for (const Rectangle& r : m_extraRoadObstacles) {
         if (r.x + r.width >= boundMinX && r.x <= boundMaxX &&
             r.y + r.height >= boundMinZ && r.y <= boundMaxZ) {
             localObstacles.push_back(r);
@@ -1081,6 +1116,8 @@ void World::UnloadDistantChunks(Vector3 centerPosition){ int centerCX,centerCZ; 
 bool World::IsChunkLoaded(int chunkX,int chunkZ) const { ChunkKey key={chunkX,chunkZ}; return m_chunks.find(key)!=m_chunks.end(); }
 
 float World::GetHeightAt(float worldX, float worldZ) const {
+    float flatH = 0.0f;
+    if (GetFlattenedHeight(worldX, worldZ, flatH)) return flatH;
     if (!m_terrainGenerator) return 0.0f;
     int chunkX, chunkZ, localX, localZ;
     WorldToChunk(worldX, worldZ, chunkX, chunkZ, localX, localZ);

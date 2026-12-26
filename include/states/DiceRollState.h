@@ -33,6 +33,16 @@ struct DiceRollOptions {
     std::function<std::string(const std::vector<int>& dice)> summary;
     bool opaqueBackdrop = false;   // sfondo pieno invece del mondo oscurato (quando dietro non c'e' il mondo)
     bool lockWhenDone = true;      // a lancio completato i dadi non si possono rilanciare
+    // Attacco aperto dal dungeon: alla chiusura si torna allo stato sospeso
+    // (Game::ResumeSuspendedState) invece che al PlayingState.
+    bool resumeSuspendedOnFinish = false;
+    // Esito attacco per chi ha aperto la board: lanciato davvero? colpito?
+    // (il danno lo applica Exit(), chi riceve lo misura dagli HP del mob)
+    std::function<void(bool attackRolled, bool hit)> onCombatFinish;
+    // Prova D&D (percezione, furtivita', salvezza): titolo sopra la board,
+    // il giocatore lancia lui il d20, summary mostra tiro+mod vs CD.
+    std::string checkTitle;
+    std::function<void(bool rolled, int value)> onCheckFinish;
 };
 
 // Board gotica: feltro, guglie, dado 3D con ricamo dorato, lancio trascinando col mouse.
@@ -43,6 +53,9 @@ class DiceRollState : public GameState {
 public:
     // Tiro di attacco d20 contro un bersaglio (+ dado del danno se colpisce)
     DiceRollState(Game* game, Mob* target);
+
+    // Attacco con destinazione di ritorno scelta da chi apre (dungeon)
+    DiceRollState(Game* game, Mob* target, DiceRollOptions options);
 
     // Tiro libero: 1d4, 2d6, 1d8, 1d10, 1d12, 1d20, ...
     DiceRollState(Game* game, core::DiceExpr expr);

@@ -34,6 +34,8 @@ enum class System : std::uint32_t {
     Roads = 4,
     Vegetation = 5,
     Rocks = 6,
+    Towers = 7,   // posizioni delle torri dungeon nel mondo
+    Dungeon = 8,  // interno delle cripte (layout e spawn per torre)
 };
 
 // Mescola bene un numero: piccoli cambiamenti in ingresso danno

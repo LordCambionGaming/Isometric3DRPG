@@ -128,7 +128,10 @@ void InventoryState::HandleInput() {
                   [](const core::ItemStack& s) { return s.id == core::kNoItem || s.count <= 0; }), inv.end());
             m_isDragging = false;
         }
-        if (m_game->GetActiveBuilding() >= 0) {
+        if (m_game->IsInDungeon() && m_game->HasSuspendedState()) {
+            m_game->SetupPlayerVisuals();
+            m_game->ResumeSuspendedState(); // torna nel dungeon, non fuori
+        } else if (m_game->GetActiveBuilding() >= 0) {
             m_game->SetupPlayerVisuals();
             m_game->SetState(std::make_unique<VillageInteriorState>(m_game, m_game->GetActiveBuilding()));
         } else if (m_game->IsInForestEncounter()) {

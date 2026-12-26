@@ -55,6 +55,12 @@ public:
     struct FlattenArea { float x, z, radius, height; };
     std::vector<FlattenArea> m_flattenAreas;
 
+    // Stesso appiattimento dei villaggi (raggio, bordo irregolare, quota 6.0)
+    // ma senza registrare un centro villaggio: niente strade ne' NPC.
+    // Usato attorno alle boss tower.
+    void FlattenAreaLikeVillage(float centerX, float centerZ, float radius);
+    void FlattenAreaImpl(float centerX, float centerZ, float radius, bool registerVillageCenter);
+
     bool GetFlattenedHeight(float wx, float wz, float& outHeight) const;
 
     // Chunk management
@@ -78,6 +84,13 @@ public:
     bool IsRoadTile(int worldX, int worldZ) const;
     bool GetRoadHeight(int worldX, int worldZ, int& outHeight) const;
     void SetRoadObstacles(const std::vector<Rectangle>& obstacles);
+    // Ostacolo stradale permanente (basamento di una boss tower): le strade
+    // future lo aggirano, non ci passano sopra.
+    void AddRoadObstacle(Rectangle obstacle);
+    // Punto di arrivo di un sentiero: come un centro villaggio per la rete
+    // stradale, ma senza villaggio. Usato ai piedi delle boss tower, cosi'
+    // un percorso sterrato porta dal villaggio/strada piu' vicino alla torre.
+    void AddRoadEndpoint(float x, float z);
     void UpdateRoadNetwork(Vector3 centerPosition);
     const BiomeManager& GetBiomeManager() const { return m_biomeManager; }
 
@@ -132,6 +145,7 @@ private:
     std::unordered_map<std::uint64_t, int> m_roadHeights;
     std::unordered_set<std::uint64_t> m_builtRoadEdges;
     std::vector<Rectangle> m_roadObstacles;
+    std::vector<Rectangle> m_extraRoadObstacles; // torri: mai sovrascritti
     std::vector<Vector2> m_villageCenters;
 
     std::vector<ChunkKey> pendingChunks;

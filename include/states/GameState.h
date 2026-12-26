@@ -10,7 +10,8 @@ enum class GameStateType {
     Inventory,
     VillageDialogue,
     VillageInterior,
-    ForestEncounter
+    ForestEncounter,
+    Dungeon
 };
 
 class Game;
