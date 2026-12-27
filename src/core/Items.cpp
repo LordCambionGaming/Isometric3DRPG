@@ -84,7 +84,7 @@ const std::vector<ItemDef>& AllItems() {
         [] { ItemDef d = MakeWeapon(items::StarfallBow, "starfall_bow", "Starfall Bow", { 2, 6 }, 12.0f, WeaponGrip::Bow, "models/items/bow.glb");
              d.weapon.magicBonus = 3; d.rarity = Rarity::Legendary; return d; }(),
         // Torcia iniziale: illuminazione portatile nei dungeon e di notte.
-        ItemDef{ items::Torch, "torch", "Torch", ItemCategory::Misc, EquipSlot::AnyHand, {}, "models/dungeon/torch.glb", "", 1 },
+        ItemDef{ items::Torch, "torch", "Torch", ItemCategory::Misc, EquipSlot::LeftHand, {}, "models/items/torch.glb", "", 1 },
     };
     return table;
 }

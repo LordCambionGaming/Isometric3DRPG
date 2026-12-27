@@ -28,6 +28,8 @@ public:
     void RefreshPose();
     void RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* overrideShader = nullptr) const;
     Vector3 GetPosition() const { return m_position; }
+    // Punta della torcia nella mano secondaria (sinistra): base fiamma.
+    bool LeftHandTorchFlamePosition(Vector3& out) const;
     int GetChunkX() const;
     int GetChunkZ() const;
     void SetPosition(Vector3 pos) { m_position = pos; }

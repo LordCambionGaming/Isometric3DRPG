@@ -2847,12 +2847,13 @@ void Game::Render() {
             // Se il giocatore impugna una torcia, illumina attorno a se'.
             if (m_player) {
                 const auto& eq = m_player->GetCharacter().equipment;
-                if (eq.leftHand == core::items::Torch || eq.rightHand == core::items::Torch) {
-                    const Vector3 pPos = m_player->GetPosition();
-                    m_lightingSystem->RegisterLight(
-                        { { pPos.x, pPos.y + 1.55f, pPos.z },
-                          Color{ 255, 178, 82, 255 }, 11.0f,
-                          0.85f + 0.35f * darkness, 0.9f, false });
+                // Solo mano secondaria: fiamma e luce sulla punta
+                // vera della torcia, niente luce implicita.
+                Vector3 flamePos;
+                if (eq.leftHand == core::items::Torch &&
+                    m_player->LeftHandTorchFlamePosition(flamePos)) {
+                    m_lightingSystem->RegisterTorch(
+                        flamePos, 11.0f, 0.85f + 0.35f * darkness);
                 }
             }
             m_lightingSystem->BeginLightingMode(camera.position);

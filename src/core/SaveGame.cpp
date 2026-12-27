@@ -128,6 +128,15 @@ bool ReadCharacter(const Json& value, Character& character) {
         !IsValidItem(restoredEquipment.rightHand) || !IsValidItem(restoredEquipment.leftHand) ||
         !IsValidItem(restoredEquipment.quiver.id) || restoredEquipment.quiver.count < 0 ||
         restoredEquipment.quiver.count > 100000) return false;
+    // Torcia solo mano secondaria: vecchi salvataggi con torcia
+    // in mano principale la spostano a sinistra o in inventario.
+    if (restoredEquipment.rightHand == items::Torch) {
+        restoredEquipment.rightHand = kNoItem;
+        if (restoredEquipment.leftHand == kNoItem)
+            restoredEquipment.leftHand = items::Torch;
+        else
+            character.inventory.push_back({ items::Torch, 1 });
+    }
     character.equipment = restoredEquipment;
 
     const Json& vitals = value.at("vitals");

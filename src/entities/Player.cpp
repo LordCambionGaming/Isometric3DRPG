@@ -783,6 +783,16 @@ bool Player::HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& 
     return true;
 }
 
+bool Player::LeftHandTorchFlamePosition(Vector3& out) const {
+    Matrix hand;
+    if (!HandToWorld(m_handBoneL, m_position, ModelScale(), hand)) return false;
+    const Matrix swordRotation = MatrixMultiply(
+        MatrixRotateZ(-90.0f * DEG2RAD), MatrixRotateY(90.0f * DEG2RAD));
+    hand = MatrixMultiply(swordRotation, hand);
+    out = Vector3Transform(Vector3{ 0.0f, 0.0f, 0.42f }, hand);
+    return true;
+}
+
 void Player::RenderHeldItems(const Vector3& drawPos, float scale, const Shader* overrideShader) const {
     if (!m_itemVisuals) return;
 
