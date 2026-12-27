@@ -5,7 +5,7 @@
 namespace core {
 
 // Luce dinamica registrata per questo frame da una fonte vera del
-// mondo (torcia, lanterna, forgia, player di notte). Ogni frame le
+// mondo con fiamma visibile (torcia, braciere, candela, camino).
 // fonti si registrano, BeginLightingMode sceglie le 8 piu' vicine
 // alla camera e le manda allo shader con flicker per-luce.
 struct DynamicLight {
@@ -42,13 +42,12 @@ public:
     void ClearLights();
     void RegisterLight(const DynamicLight& light);
     void RegisterTorch(Vector3 pos, float radius = 8.0f, float intensity = 1.0f);
-    void RegisterLantern(Vector3 pos, float radius = 9.0f, float intensity = 0.9f);
     // Buio di scena: 0 mondo aperto, ~0.75 dungeon (contano le torce).
     void SetSceneDarkness(float value) {
         m_sceneDarkness = value < 0.0f ? 0.0f : (value > 0.9f ? 0.9f : value);
     }
-    // Quanto e' buio fuori (0 giorno pieno, 1 notte): per la
-    // lanterna del player e le lanterne dei villaggi.
+    // Quanto e' buio fuori (0 giorno pieno, 1 notte): per
+    // l'intensita' di bracieri e torce del portone.
     float Darkness() const;
 
     void BeginLightingMode(Vector3 cameraPos);

@@ -252,11 +252,6 @@ void LightingSystem::RegisterTorch(Vector3 pos, float radius, float intensity) {
     RegisterLight({ pos, Color{ 255, 166, 72, 255 }, radius, intensity, 1.0f, true });
 }
 
-void LightingSystem::RegisterLantern(Vector3 pos, float radius, float intensity) {
-    // Lanterna: luce piu' stabile e gialla della torcia, fiamma piccola.
-    RegisterLight({ pos, Color{ 255, 196, 110, 255 }, radius, intensity, 0.35f, true });
-}
-
 float LightingSystem::Darkness() const {
     // Dal ciclo giorno/notte e dal sole rubato: di giorno col
     // crepuscolo eterno resta comunque un po' di buio (0.35).

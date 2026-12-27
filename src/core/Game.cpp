@@ -2778,10 +2778,12 @@ void Game::Render() {
 
 
 
-        // Sistema luci dinamico: registro del frame dalle fonti vere
-        // della scena (torce dungeon/torre, bracieri villaggio,
-        // forgia/candele, lanterna del player col buio). Le 8 piu'
-        // vicine alla camera vanno allo shader.
+        // Sistema luci dinamico: registro del frame SOLO da fonti
+        // visibili della scena (torce dungeon/torre, bracieri
+        // villaggio, forgia/candele/camino interni), alle coordinate
+        // esatte della fiamma. Niente luce sul player: senza torcia
+        // in mano non emana niente. Le 8 piu' vicine alla camera
+        // vanno allo shader.
         if (m_lightingSystem) {
             m_lightingSystem->ClearLights();
             const float darkness = m_lightingSystem->Darkness();
@@ -2828,17 +2830,6 @@ void Game::Render() {
                         }
                     }
                 }
-            }
-            // Lanterna del player: si accende col buio (e in dungeon
-            // resta una luce debole per leggere la stanza).
-            if (m_player && (darkness > 0.25f || dungeonVisible)) {
-                Vector3 pp = m_player->GetPosition();
-                pp.y += 1.5f;
-                const float k = dungeonVisible ? 0.35f
-                                               : (darkness - 0.25f) / 0.75f;
-                m_lightingSystem->RegisterLight(
-                    { pp, Color{ 255, 190, 120, 255 }, 8.0f, 0.25f + 0.65f * k,
-                      0.25f, false });
             }
             m_lightingSystem->BeginLightingMode(camera.position);
         }
