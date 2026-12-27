@@ -25,3 +25,16 @@ void Entity::Render(const Camera3D& camera) {
                     { m_scale, m_scale, m_scale }, WHITE);
     }
 }
+
+void Entity::RenderOutline() const {
+    if (!ShouldShowOutline()) return;
+    DrawBoundingBox(GetBounds(), GetOutlineColor());
+}
+
+ui::Interactable Entity::BuildInteractable(std::vector<ui::InteractionAction> overrideActions) const {
+    ui::Interactable target;
+    target.name = m_name;
+    target.worldPosition = m_position;
+    target.actions = overrideActions.empty() ? GetInteractionActions() : std::move(overrideActions);
+    return target;
+}

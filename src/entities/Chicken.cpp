@@ -1,4 +1,5 @@
 #include "entities/Chicken.h"
+#include "core/Localization.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -23,7 +24,7 @@ float WrapAngleDeg(float a) {
 } // namespace
 
 Chicken::Chicken(Vector3 pos, int maxHP, int armorClass)
-    : Animal("Gallo", pos, maxHP, armorClass)
+    : Animal(lang::Get("mob.rooster"), pos, maxHP, armorClass)
     , m_homePos(pos) {
     const unsigned int sx = static_cast<unsigned int>(std::abs(static_cast<int>(std::floor(pos.x * 13.0f))) + 17);
     const unsigned int sz = static_cast<unsigned int>(std::abs(static_cast<int>(std::floor(pos.z * 31.0f))) + 53);
@@ -150,10 +151,32 @@ void Chicken::TakeDamage(int damage) {
 }
 
 void Chicken::Update(float dt) {
-    if (!IsAlive()) return;
+    if (!IsAlive()) {
+        if (m_deathTimer > 0.0f) {
+            m_deathTimer = std::max(0.0f, m_deathTimer - dt);
+        }
+        return;
+    }
     const float clampedDt = std::min(dt, 0.05f);
     if (m_fleeCooldown > 0.0f) {
         m_fleeCooldown = std::max(0.0f, m_fleeCooldown - clampedDt);
+    }
+
+    // Se il pollo e' sotto attacco o e' stato attaccato, resta fermo sul posto (AI in pausa).
+    if (m_aiPauseTimer > 0.0f) {
+        m_aiPauseTimer = std::max(0.0f, m_aiPauseTimer - clampedDt);
+        m_hasMoveTarget = false;
+        m_state = ChickenState::Idle;
+        if (m_model && m_animations && m_animCount > 0) {
+            const int clipIdx = FindClipIndex("Idle");
+            const ModelAnimation& anim = m_animations[clipIdx];
+            if (anim.frameCount > 0) {
+                m_animTime += clampedDt;
+                m_appliedClip = clipIdx;
+                m_appliedFrame = static_cast<int>(std::fmod(m_animTime, 2.0f) / 2.0f * anim.frameCount) % anim.frameCount;
+            }
+        }
+        return;
     }
 
     // Reazione di fuga solo se il player entra nel cono visivo frontale del pollo.
@@ -258,7 +281,7 @@ void Chicken::Update(float dt) {
 }
 
 void Chicken::Render(const Camera3D& camera) {
-    if (!IsAlive()) return;
+    if (IsDeathFinished()) return;
     // Applica la posa specifica di QUESTO pollo subito prima del draw,
     // perche' tutti i polli condividono lo stesso Model*.
     if (m_model && m_animations && m_appliedClip >= 0 && m_appliedClip < m_animCount) {

@@ -3,8 +3,8 @@
 #include "rendering/ItemVisuals.h"
 #include <raymath.h>
 
-ArrowProjectile::ArrowProjectile(Vector3 origin, Vector3 target)
-    : m_position(origin), m_target(target) {
+ArrowProjectile::ArrowProjectile(Vector3 origin, Vector3 target, std::function<void()> onHit)
+    : m_position(origin), m_target(target), m_onHit(std::move(onHit)) {
     m_direction = Vector3Normalize(Vector3Subtract(m_target, m_position));
 }
 
@@ -14,6 +14,11 @@ bool ArrowProjectile::Update(float deltaTime) {
     const float step = m_speed * deltaTime;
     if (distance <= step || distance <= 0.001f) {
         m_position = m_target;
+        if (m_onHit) {
+            auto cb = std::move(m_onHit);
+            m_onHit = nullptr;
+            cb();
+        }
         return false;
     }
 

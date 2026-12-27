@@ -37,7 +37,19 @@ BoundingBox Mob::GetBounds() const {
 }
 
 void Mob::Update(float dt) {
-    if (!IsAlive()) return;
+    if (!IsAlive()) {
+        if (m_deathTimer > 0.0f) {
+            m_deathTimer = std::max(0.0f, m_deathTimer - dt);
+            if (m_visual.Ready()) m_visual.Update(dt, false, 0.0f);
+        }
+        return;
+    }
+
+    if (m_aiPauseTimer > 0.0f) {
+        m_aiPauseTimer = std::max(0.0f, m_aiPauseTimer - dt);
+        if (m_visual.Ready()) m_visual.Update(dt, false, 0.0f);
+        return;
+    }
 
     // Movimento animato: interpola la posizione e misura la distanza
     // percorsa, cosi' la clip Walk avanza coi piedi sul terreno.
@@ -70,7 +82,7 @@ void Mob::Update(float dt) {
 }
 
 void Mob::Render(const Camera3D& camera) {
-    if (!IsAlive()) return;
+    if (IsDeathFinished()) return;
 
     if (m_visual.Ready()) {
         m_visual.Render(m_position, m_facing, m_scale);
@@ -83,6 +95,19 @@ void Mob::Render(const Camera3D& camera) {
 
     DrawCylinder(m_position, 0.4f, 0.4f, 1.2f, 8, m_color);
     DrawCylinderWires(m_position, 0.41f, 0.41f, 1.21f, 8, DARKGRAY);
+}
+
+std::vector<ui::InteractionAction> Mob::GetInteractionActions() const {
+    std::vector<ui::InteractionAction> actions;
+    if (!IsAlive()) return actions;
+    if (IsAttackable()) {
+        actions.push_back({ "interaction.attack", []() {} });
+        actions.push_back({ "interaction.approach", []() {} });
+    }
+    if (m_type != MobType::Enemy) {
+        actions.push_back({ "interaction.interact", []() {} });
+    }
+    return actions;
 }
 
 void Mob::RenderOverlay(const Camera3D& camera) {

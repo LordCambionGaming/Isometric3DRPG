@@ -481,16 +481,15 @@ void LightingSystem::DrawFlames(Camera3D camera) {
         if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f) continue;
         const float fl = TorchFlicker(l.position, l.flicker);
         const float seed = l.position.x * 12.9898f + l.position.z * 78.233f;
-        const float sway = sinf(t * 6.3f + seed) * 0.018f;
+        const float fs = l.flameScale > 0.05f ? l.flameScale : 1.0f;
+        const float sway = sinf(t * 6.3f + seed) * 0.018f * fs;
         // Strati: alone largo e tenue, corpo, cuore piccolo e chiaro.
-        // Fiamma BASSA e base ATTACCATA alla coppa: la posizione
-        // registrata e' la base nella coppa, lift zero (prima
-        // +0.05..0.10 la faceva volare sopra torce e bracieri).
+        // Fiamma proporzionata all'oggetto tramite flameScale.
         struct Layer { float w, h, lift; unsigned char r, g, b, a; };
         const Layer layers[3] = {
-            { 0.26f, 0.38f, 0.0f, 255, 110, 30, 46 },
-            { 0.17f, 0.32f, 0.0f, 255, 160, 55, 110 },
-            { 0.09f, 0.22f, 0.0f, 255, 225, 150, 190 },
+            { 0.22f * fs, 0.34f * fs, 0.0f, 255, 110, 30, 36 },
+            { 0.14f * fs, 0.28f * fs, 0.0f, 255, 160, 55, 95 },
+            { 0.08f * fs, 0.20f * fs, 0.0f, 255, 225, 150, 185 },
         };
         for (const Layer& lay : layers) {
             const float w = lay.w * (2.0f - fl) * 0.5f + lay.w * 0.5f;
@@ -501,11 +500,11 @@ void LightingSystem::DrawFlames(Camera3D camera) {
             Vector3 tip = Vector3Add(base, Vector3Scale(up, h));
             tip = Vector3Add(tip, Vector3Scale(right, sway * 2.2f));
             // Base stretta nella coppa, non un quad largo appoggiato.
-            Vector3 q1 = Vector3Subtract(base, Vector3Scale(right, w * 0.6f));
-            Vector3 q2 = Vector3Add(base, Vector3Scale(right, w * 0.6f));
-            // Punta stretta: la fiamma si chiude in alto.
-            Vector3 q3 = Vector3Add(tip, Vector3Scale(right, w * 0.18f));
-            Vector3 q4 = Vector3Subtract(tip, Vector3Scale(right, w * 0.18f));
+            Vector3 q1 = Vector3Subtract(base, Vector3Scale(right, w * 0.55f));
+            Vector3 q2 = Vector3Add(base, Vector3Scale(right, w * 0.55f));
+            // Punta stretta: la fiamma si chiude in alto come una vera fiammella.
+            Vector3 q3 = Vector3Add(tip, Vector3Scale(right, w * 0.08f));
+            Vector3 q4 = Vector3Subtract(tip, Vector3Scale(right, w * 0.08f));
             rlColor4ub(lay.r, lay.g, lay.b, lay.a);
             rlVertex3f(q1.x, q1.y, q1.z); rlVertex3f(q2.x, q2.y, q2.z);
             rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q4.x, q4.y, q4.z);

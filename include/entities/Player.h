@@ -1,6 +1,7 @@
 #pragma once
 #include <raylib.h>
 #include <array>
+#include <functional>
 #include <vector>
 #include "core/Character.h"
 #include "entities/ArrowProjectile.h"
@@ -71,7 +72,7 @@ public:
     // (no weapon: Attack, one hand: Attack1H, two hands: Attack2H, bow: Bow), then returns to Walk/Idle.
     // Returns false and does nothing if there are no valid clips, or an attack / hurt clip is already playing.
     // Movement, pathfinding and combat rules are not touched.
-    bool StartAttack(Vector3 targetWorld);
+    bool StartAttack(Vector3 targetWorld, std::function<void()> onImpact = nullptr);
     bool IsAttacking() const { return m_animState == AnimState::Attack; }
 
     // Visual only: plays the Hurt (damage received) clip once. It interrupts an attack in progress.
@@ -126,8 +127,12 @@ private:
     static constexpr int kAnimHurt = 3;       // damage received
     static constexpr int kAnimAttack1H = 4;   // one-handed weapon (impact at 0.30 s)
     static constexpr int kAnimAttack2H = 5;   // two-handed weapon (impact at 0.50 s)
-    static constexpr int kAnimBow = 6;        // bow (release at 1.02 s)
-    static constexpr int kAnimClipCount = 7;      // clips in the file
+    static constexpr int kAnimBow = 6;        // old single bow clip, fallback
+    static constexpr int kAnimTorchIdle = 7;  // Mixamo Standing Torch Idle
+    static constexpr int kAnimTorchWalk = 8;  // Mixamo Standing Torch Walk Forward, in-place
+    static constexpr int kAnimBowDraw = 9;    // Mixamo Standing Draw Arrow
+    static constexpr int kAnimBowShoot = 10;  // Mixamo Standing Aim Recoil
+    static constexpr int kAnimClipCount = 11;     // logical slots used by Player
     static constexpr int kAnimRequiredCount = 3;  // Idle, Walk, Attack must exist and match the model; the others are optional
     // Clip lengths in seconds, as written in the GLB. The one-shot clips are played by time.
     static constexpr float kIdleDurationSec = 2.4f;
@@ -136,6 +141,11 @@ private:
     static constexpr float kAttack1HDurationSec = 0.75f;
     static constexpr float kAttack2HDurationSec = 1.1f;
     static constexpr float kBowDurationSec = 1.7f;
+    static constexpr float kTorchIdleDurationSec = 6.333f;
+    static constexpr float kTorchWalkDurationSec = 1.10f;
+    static constexpr float kBowDrawDurationSec = 1.033f;
+    static constexpr float kBowShootDurationSec = 0.70f;
+    static constexpr float kTorchWalkCycleMeters = 1.75f;
     // Metres the body travels during one full Walk cycle (two steps) at model scale 1.0.
     // Un valore più alto rende l'animazione dei passi più calma/fluida rispetto alla velocità del personaggio.
     static constexpr float kWalkCycleMeters = 3.30f;
@@ -148,10 +158,12 @@ private:
     bool m_animsValid = false;
     std::array<bool, kAnimClipCount> m_clipOk{};  // clip exists and matches the model
     AnimState m_animState = AnimState::Idle;
+    int m_locoClip = kAnimIdle;  // Idle/Walk or TorchIdle/TorchWalk currently looping
     int m_playClip = kAnimAttack;  // clip of the current one-shot (Attack or Hurt)
     int m_hurtClipIndex = -1;      // actual slot of Hurt clip (may be 2 when file has 3 clips)
     float m_animPhase = 0.0f;  // 0..1 inside the current clip
     Vector3 m_attackTarget{};
+    std::function<void()> m_pendingAttackImpact;
     bool m_bowReleaseFired = false;
     std::vector<ArrowProjectile> m_arrowProjectiles;
     int m_appliedClip = -1;    // last pose uploaded to the shared model
@@ -172,6 +184,7 @@ private:
     ItemVisuals* m_itemVisuals = nullptr; // non-owning (Game)
     int m_handBoneR = -1;                 // indices of "Hand.R" / "Hand.L" in the model's skeleton
     int m_handBoneL = -1;
+    int m_wristBoneL = -1;               // "LeftHand": polso, per centrare il palmo
     int m_chestBone = -1;
     int m_forearmBoneR = -1;              // "RightForeArm" / "LeftForeArm" for arm-cloth collision
     int m_forearmBoneL = -1;
@@ -187,6 +200,8 @@ private:
     void SampleBlendedBone(int boneId, Vector3& outT, Quaternion& outR, Vector3& outS) const;
     bool HasClip(int clip) const { return clip >= 0 && clip < kAnimClipCount && m_clipOk[static_cast<size_t>(clip)]; }
     int AttackClipFor(core::WeaponGrip grip) const;   // clip for the weapon grip, falling back to the unarmed Attack
+    bool HasTorchEquipped() const { return m_character.equipment.leftHand == core::items::Torch; }
+    int LocomotionClip(bool moving) const;
     static float ClipDuration(int clip);
     void RotateToward(float targetYaw, float maxStep);
     float ModelScale() const;
@@ -195,4 +210,6 @@ private:
     void RenderHeldItems(const Vector3& drawPos, float scale, const Shader* overrideShader = nullptr) const;
     // Hand space -> world matrix of a hand bone (current pose + the same transform DrawModelEx applies).
     bool HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& out) const;
+    // Torcia mano secondaria: palmo dall'osso, asse verticale (mai rotazione da spada).
+    bool TorchToWorld(const Vector3& drawPos, float scale, Matrix& out) const;
 };

@@ -74,7 +74,7 @@ void ForestEncounterState::Enter() {
     m_hasAction = true;
     m_activeEnemyIndex = 0;
     m_enemyStepTimer = 0.0f;
-    m_statusText = "Combattimento a turni nel bosco! Tocca a te.";
+    m_statusText = lang::Get("forest.start");
     m_statusTimer = 3.5f;
 }
 
@@ -109,7 +109,7 @@ void ForestEncounterState::BeginPlayerTurn() {
     m_movesLeft = kPlayerMovesPerTurn;
     m_hasAction = true;
     m_pendingTarget = nullptr;
-    m_statusText = HasLivingEnemies() ? "Turno del Giocatore! Clicca su un nemico per avvicinarti o attaccare." : "Bosco libero! Raggiungi l'uscita.";
+    m_statusText = lang::Get(HasLivingEnemies() ? "forest.player_turn" : "forest.clear");
     m_statusTimer = 2.5f;
 }
 
@@ -125,14 +125,14 @@ void ForestEncounterState::BeginEnemyTurn() {
     m_turnPhase = TurnPhase::EnemyTurn;
     m_activeEnemyIndex = 0;
     m_enemyStepTimer = 0.45f;
-    m_statusText = "Turno dei Nemici...";
+    m_statusText = lang::Get("forest.enemy_turn");
     m_statusTimer = 2.0f;
 }
 
 void ForestEncounterState::SetMoveTarget(float x, float z) {
     if (m_turnPhase != TurnPhase::PlayerTurn) return;
     if (HasLivingEnemies() && m_movesLeft <= 0) {
-        m_statusText = "Nessun movimento rimasto! Attacca o premi Fine Turno.";
+        m_statusText = lang::Get("forest.no_moves");
         m_statusTimer = 2.0f;
         return;
     }
@@ -213,17 +213,16 @@ void ForestEncounterState::AttackMob(Mob* mob) {
         if (m_movesLeft > 0) {
             m_pendingTarget = mob;
             SetMoveTarget(mob->GetPosition().x, mob->GetPosition().z);
-            m_statusText = "Ti avvicini a " + mob->GetName() + "...";
+            m_statusText = lang::Get("forest.approach") + mob->GetName() + "...";
             m_statusTimer = 1.6f;
         } else {
-            m_statusText = "Troppo lontano e passi finiti! Premi Fine Turno.";
+            m_statusText = lang::Get("forest.too_far");
             m_statusTimer = 2.0f;
         }
         return;
     }
     m_pendingTarget = nullptr;
 
-    player->StartAttack(mob->GetPosition());
     m_hasAction = false;
 
     const int mod = ((weapon.grip == core::WeaponGrip::Bow)
@@ -234,14 +233,28 @@ void ForestEncounterState::AttackMob(Mob* mob) {
     if (atk.isHit) {
         const core::DamageRollResult dmg = combat->RollDamage(weapon.damage, mod,
             atk.resultType == core::CombatResult::CriticalSuccess);
-        mob->TakeDamage(dmg.totalDamage);
-        m_statusText = "Colpito " + mob->GetName() + " per " + std::to_string(dmg.totalDamage) + " danni!";
-        if (!mob->IsAlive()) {
-            m_statusText = mob->GetName() + " sconfitto!";
-            m_game->AwardXp(40); // XP da tutto, nessuna via obbligata
+        const int totalDmg = dmg.totalDamage;
+        const bool willDie = (mob->GetCurrentHP() - totalDmg) <= 0;
+        Game* game = m_game;
+        mob->PauseAI(3.0f);
+        const bool started = player->StartAttack(mob->GetPosition(), [game, mob, totalDmg]() {
+            if (!mob) return;
+            mob->ResumeAI();
+            if (!mob->IsAlive()) return;
+            mob->TakeDamage(totalDmg);
+            if (!mob->IsAlive() && game) game->AwardXp(40);
+        });
+        if (!started) {
+            mob->ResumeAI();
+            mob->TakeDamage(totalDmg);
+            if (!mob->IsAlive()) m_game->AwardXp(40);
         }
+        m_statusText = willDie
+            ? (mob->GetName() + " sconfitto!")
+            : (lang::Get("forest.hit") + mob->GetName() + lang::Get("forest.for_damage") + std::to_string(totalDmg) + lang::Get("forest.damage"));
     } else {
-        m_statusText = "Mancato " + mob->GetName() + " (Tiro " + std::to_string(atk.totalAttack) + " vs CA " + std::to_string(mob->GetArmorClass()) + ")";
+        player->StartAttack(mob->GetPosition());
+        m_statusText = lang::Get("forest.missed") + mob->GetName() + lang::Get("forest.roll_vs_ac") + std::to_string(atk.totalAttack) + " vs CA " + std::to_string(mob->GetArmorClass()) + ")";
     }
     m_statusTimer = 2.5f;
 
@@ -262,8 +275,8 @@ void ForestEncounterState::Update(float deltaTime) {
     }
 
     for (auto& mob : m_game->GetForestEncounterMobs()) {
-        if (!mob || !mob->IsAlive()) continue;
-        if (mob->HasHumanVisual()) mob->FaceToward(player->GetPosition());
+        if (!mob || mob->IsDeathFinished()) continue;
+        if (mob->IsAlive() && mob->HasHumanVisual()) mob->FaceToward(player->GetPosition());
         mob->Update(deltaTime);
     }
 
@@ -358,14 +371,14 @@ void ForestEncounterState::Update(float deltaTime) {
             if (atk.isHit) {
                 const int dmg = std::max(1, core::RollDie(4));
                 player->TakeDamage(dmg);
-                m_statusText = mob->GetName() + " colpisce: -" + std::to_string(dmg) + " HP!";
+                m_statusText = mob->GetName() + lang::Get("forest.enemy_hits") + std::to_string(dmg) + " HP!";
             } else {
-                m_statusText = mob->GetName() + " attacca ma schivi!";
+                m_statusText = mob->GetName() + lang::Get("forest.enemy_miss");
             }
             m_statusTimer = 2.2f;
         }
     } else {
-        m_statusText = mob->GetName() + " avanza verso di te.";
+        m_statusText = mob->GetName() + lang::Get("forest.enemy_advance");
         m_statusTimer = 1.6f;
     }
 
@@ -375,13 +388,13 @@ void ForestEncounterState::Update(float deltaTime) {
 
 void ForestEncounterState::Render() {
     const Font& font = ui::theme::UIFont();
-    const char* title = "Bosco Selvatico (Combattimento a Turni)";
+    const std::string title = lang::Get("forest.title");
     const std::string turnLabel = (m_turnPhase == TurnPhase::PlayerTurn)
-        ? ("TURNO GIOCATORE | Passi: " + std::to_string(m_movesLeft) +
-           " | Azione: " + std::string(m_hasAction ? "Pronta" : "Usata"))
-        : "TURNO NEMICI...";
+        ? (lang::Get("forest.turn_player") + std::to_string(m_movesLeft) +
+           lang::Get("forest.action") + lang::Get(m_hasAction ? "forest.action_ready" : "forest.action_used"))
+        : lang::Get("forest.turn_enemies");
 
-    ui::theme::DrawTextCentered(font, title, GetScreenWidth() * 0.5f, 16.0f, 24.0f, ui::theme::kGoldBright);
+    ui::theme::DrawTextCentered(font, title.c_str(), GetScreenWidth() * 0.5f, 16.0f, 24.0f, ui::theme::kGoldBright);
     ui::theme::DrawTextCentered(font, turnLabel.c_str(), GetScreenWidth() * 0.5f, 44.0f, 20.0f,
         m_turnPhase == TurnPhase::PlayerTurn ? Color{ 140, 235, 140, 255 } : Color{ 240, 120, 110, 255 });
 
@@ -400,7 +413,7 @@ void ForestEncounterState::Render() {
         const bool hover = CheckCollisionPointRec(GetMousePosition(), btn);
         DrawRectangleRounded(btn, 0.12f, 6, hover ? Color{ 58, 42, 26, 240 } : Color{ 28, 22, 18, 230 });
         DrawRectangleRoundedLines(btn, 0.12f, 6, ui::theme::kGoldBright);
-        ui::theme::DrawTextCentered(font, "Fine Turno [Spazio]", btn.x + btn.width * 0.5f, btn.y + 12.0f, 17.0f, ui::theme::kGoldBright);
+        ui::theme::DrawTextCentered(font, lang::Get("forest.end_turn").c_str(), btn.x + btn.width * 0.5f, btn.y + 12.0f, 17.0f, ui::theme::kGoldBright);
     }
 
     if (Camera3DController* camera = m_game->GetCamera()) {

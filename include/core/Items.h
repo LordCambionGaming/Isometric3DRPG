@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 #include "core/Dice.h"
 
@@ -34,7 +35,7 @@ const char* ToString(WeaponGrip grip);          // "Pugni", "Una mano", "Due man
 // Un'arma "risolta": quello che serve in combattimento. Si ottiene con ResolveWeapon(id) / Character::ActiveWeapon().
 struct WeaponDef {
     ItemId id = kNoItem;                         // kNoItem per i pugni
-    const char* name = "";
+    std::string name; // proprietario: puo contenere il nome tradotto
     DiceExpr damage{ 1, 8 };                     // Default: 1d8
     float range = 1.5f;                          // Portata in metri (1.5m = mischia, 8m = distanza)
     WeaponGrip grip = WeaponGrip::OneHanded;

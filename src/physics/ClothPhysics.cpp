@@ -234,32 +234,30 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
                 }
             }
 
-            // Elastic body/leg collision: push skirt vertices outward smoothly whenever
-            // thighs, knees, or calves press against the fabric, stretching it like real cloth.
+            // Elastic body/leg collision: push skirt vertices outward fully whenever
+            // thighs, knees, or calves press against the fabric so legs carry the skirt instead of clipping through.
             if (!bodyLegVerts.empty()) {
-                constexpr float kLegInfluenceRadius = 0.13f;
-                const float kClothClearance = 0.014f + 0.028f * flex;
+                constexpr float kLegInfluenceRadius = 0.22f;
+                const float kClothClearance = 0.032f + 0.038f * flex;
                 float bestPushX = 0.0f;
                 float bestPushZ = 0.0f;
                 float maxPush   = 0.0f;
+                const float cRad = std::sqrt(curX * curX + curZ * curZ);
                 for (const Vector3& bp : bodyLegVerts) {
                     const float dyB = std::fabs(bp.y - curY);
-                    if (dyB > 0.10f) continue;
+                    if (dyB > 0.13f) continue;
                     const float dxB = curX - bp.x;
                     const float dzB = curZ - bp.z;
                     const float dXZ = std::sqrt(dxB * dxB + dzB * dzB);
                     if (dXZ > kLegInfluenceRadius) continue;
 
                     // Compare radial distance from torso axis (0, curY, 0):
-                    // if body vertex is further out (or within clearance) than cloth vertex, stretch cloth outward!
+                    // push the cloth fully outside the leg + clearance so walking legs carry the skirt.
                     const float bRad = std::sqrt(bp.x * bp.x + bp.z * bp.z);
-                    const float cRad = std::sqrt(curX * curX + curZ * curZ);
                     const float requiredRad = bRad + kClothClearance;
-                    if (cRad < requiredRad && bRad > 1e-4f) {
-                        const float yFalloff = 1.0f - (dyB / 0.10f);
-                        const float xzFalloff = 1.0f - (dXZ / kLegInfluenceRadius);
-                        const float stretch = (requiredRad - cRad) * (0.55f + 0.45f * yFalloff * xzFalloff);
-                        if (stretch > maxPush && cRad > 1e-4f) {
+                    if (cRad < requiredRad && bRad > 1e-4f && cRad > 1e-4f) {
+                        const float stretch = requiredRad - cRad;
+                        if (stretch > maxPush) {
                             maxPush = stretch;
                             bestPushX = (curX / cRad) * stretch;
                             bestPushZ = (curZ / cRad) * stretch;

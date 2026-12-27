@@ -1,4 +1,5 @@
 #include "core/Items.h"
+#include "core/Localization.h"
 #include <cstring>
 
 namespace core {
@@ -111,7 +112,7 @@ bool IsWeapon(ItemId id) {
 WeaponDef UnarmedStrike() {
     WeaponDef w;
     w.id = kNoItem;
-    w.name = "Pugni";
+    w.name = lang::Get("item.unarmed");
     w.damage = DiceExpr{ 1, 1 };               // 1d1: danno fisso 1 (+ modificatore)
     w.range = 1.5f;
     w.grip = WeaponGrip::Unarmed;

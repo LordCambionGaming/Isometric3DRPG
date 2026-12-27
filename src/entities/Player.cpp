@@ -184,6 +184,8 @@ void Player::SetModel(Model* model) {
             m_armBoneR = i;
         } else if (std::strcmp(model->bones[i].name, "mixamorig:LeftArm") == 0) {
             m_armBoneL = i;
+        } else if (std::strcmp(model->bones[i].name, "mixamorig:LeftHand") == 0) {
+            m_wristBoneL = i;
         }
     }
     // Fallback a RightHand/LeftHand se le ossa delle dita/palmo non esistono
@@ -277,6 +279,10 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     int attack1HIdx = findClipIndex("Attack1H");
     int attack2HIdx = findClipIndex("Attack2H");
     int bowIdx = findClipIndex("Bow");
+    int torchIdleIdx = findClipIndex("TorchIdle");
+    int torchWalkIdx = findClipIndex("TorchWalk");
+    int bowDrawIdx = findClipIndex("BowDraw");
+    int bowShootIdx = findClipIndex("BowShoot");
     int attackIdx = findClipIndex("Attack", "1H");
 
     // Se il modello ha clip nominate (es. Idle/Walk/Hurt da Blender/Mixamo), non fare fallback per indice
@@ -313,6 +319,10 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     if (attack1HIdx >= 0 && kAnimAttack1H < count) { reordered[kAnimAttack1H] = anims[attack1HIdx]; slotFilled[kAnimAttack1H] = true; }
     if (attack2HIdx >= 0 && kAnimAttack2H < count) { reordered[kAnimAttack2H] = anims[attack2HIdx]; slotFilled[kAnimAttack2H] = true; }
     if (bowIdx >= 0 && kAnimBow < count) { reordered[kAnimBow] = anims[bowIdx]; slotFilled[kAnimBow] = true; }
+    if (torchIdleIdx >= 0 && kAnimTorchIdle < count) { reordered[kAnimTorchIdle] = anims[torchIdleIdx]; slotFilled[kAnimTorchIdle] = true; }
+    if (torchWalkIdx >= 0 && kAnimTorchWalk < count) { reordered[kAnimTorchWalk] = anims[torchWalkIdx]; slotFilled[kAnimTorchWalk] = true; }
+    if (bowDrawIdx >= 0 && kAnimBowDraw < count) { reordered[kAnimBowDraw] = anims[bowDrawIdx]; slotFilled[kAnimBowDraw] = true; }
+    if (bowShootIdx >= 0 && kAnimBowShoot < count) { reordered[kAnimBowShoot] = anims[bowShootIdx]; slotFilled[kAnimBowShoot] = true; }
 
     for (int i = 0; i < kAnimClipCount && i < count; ++i) {
         if (slotFilled[i]) {
@@ -343,8 +353,20 @@ float Player::ClipDuration(int clip) {
         case kAnimAttack1H: return kAttack1HDurationSec;
         case kAnimAttack2H: return kAttack2HDurationSec;
         case kAnimBow:      return kBowDurationSec;
+        case kAnimTorchIdle: return kTorchIdleDurationSec;
+        case kAnimTorchWalk: return kTorchWalkDurationSec;
+        case kAnimBowDraw:   return kBowDrawDurationSec;
+        case kAnimBowShoot:  return kBowShootDurationSec;
         default:            return kAttackDurationSec;
     }
+}
+
+int Player::LocomotionClip(bool moving) const {
+    if (HasTorchEquipped()) {
+        if (moving && HasClip(kAnimTorchWalk)) return kAnimTorchWalk;
+        if (!moving && HasClip(kAnimTorchIdle)) return kAnimTorchIdle;
+    }
+    return moving ? kAnimWalk : kAnimIdle;
 }
 
 // The grip of the equipped weapon picks the clip. A missing TwoHanded clip falls back to Attack1H (sword slash) before unarmed Attack.
@@ -355,13 +377,15 @@ int Player::AttackClipFor(core::WeaponGrip grip) const {
         case core::WeaponGrip::TwoHanded:
             clip = HasClip(kAnimAttack2H) ? kAnimAttack2H : kAnimAttack1H;
             break;
-        case core::WeaponGrip::Bow:       clip = kAnimBow;      break;
+        case core::WeaponGrip::Bow:
+            clip = HasClip(kAnimBowDraw) ? kAnimBowDraw : kAnimBow;
+            break;
         case core::WeaponGrip::Unarmed:   clip = kAnimAttack;   break;
     }
     return HasClip(clip) ? clip : kAnimAttack;
 }
 
-bool Player::StartAttack(Vector3 targetWorld) {
+bool Player::StartAttack(Vector3 targetWorld, std::function<void()> onImpact) {
     if (!m_model || !m_animsValid || m_animState == AnimState::Attack || m_animState == AnimState::Hurt) return false;
     if (m_character.ActiveWeapon().grip == core::WeaponGrip::Bow &&
         m_character.QuiverArrowCount() == 0) return false;
@@ -370,6 +394,7 @@ bool Player::StartAttack(Vector3 targetWorld) {
     // Target on top of the player: keep the current facing.
     m_attackYaw = (dx * dx + dz * dz > 1e-6f) ? std::atan2(dx, dz) : m_visualYaw;
     m_attackTarget = targetWorld;
+    m_pendingAttackImpact = std::move(onImpact);
     m_bowReleaseFired = false;
     m_playClip = AttackClipFor(m_character.ActiveWeapon().grip);
     m_animState = AnimState::Attack;
@@ -673,33 +698,46 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
     if (m_animState == AnimState::Attack || m_animState == AnimState::Hurt) {
         const float previousPhase = m_animPhase;
         m_animPhase += dt / ClipDuration(m_playClip);
-        const float releasePhase = 1.02f / kBowDurationSec;
-        if (m_animState == AnimState::Attack && m_playClip == kAnimBow && !m_bowReleaseFired &&
+        const bool oldBow = (m_playClip == kAnimBow);
+        const bool newBowShoot = (m_playClip == kAnimBowShoot);
+        const float releasePhase = oldBow ? (1.02f / kBowDurationSec) : 0.12f;
+        if (m_animState == AnimState::Attack && (oldBow || newBowShoot) && !m_bowReleaseFired &&
             previousPhase < releasePhase && m_animPhase >= releasePhase) {
             bowRelease = true;
             m_bowReleaseFired = true;
         }
         if (m_animPhase >= 1.0f) {
-            startFade(m_playClip, 1.0f, false, 0.18f);
-            m_animState = moving ? AnimState::Walk : AnimState::Idle;
-            m_animPhase = 0.0f;
+            if (m_animState == AnimState::Attack && m_playClip == kAnimBowDraw && HasClip(kAnimBowShoot)) {
+                // Draw Arrow -> Aim Recoil: sequenza continua, niente fade tra le due clip.
+                m_playClip = kAnimBowShoot;
+                m_animPhase = 0.0f;
+            } else {
+                if (m_animState == AnimState::Attack && m_pendingAttackImpact) {
+                    auto impact = std::move(m_pendingAttackImpact);
+                    m_pendingAttackImpact = nullptr;
+                    impact();
+                }
+                startFade(m_playClip, 1.0f, false, 0.18f);
+                m_animState = moving ? AnimState::Walk : AnimState::Idle;
+                m_locoClip = LocomotionClip(moving);
+                m_animPhase = 0.0f;
+            }
         }
     }
     if (m_animState != AnimState::Attack && m_animState != AnimState::Hurt) {
         const AnimState wanted = moving ? AnimState::Walk : AnimState::Idle;
-        if (wanted != m_animState) {
-            if (m_animState == AnimState::Walk && wanted == AnimState::Idle) {
-                startFade(kAnimWalk, m_animPhase, true, 0.28f);
-            } else if (m_animState == AnimState::Idle && wanted == AnimState::Walk) {
-                startFade(kAnimIdle, m_animPhase, true, 0.16f);
-            }
+        const int wantedClip = LocomotionClip(moving);
+        if (wanted != m_animState || wantedClip != m_locoClip) {
+            startFade(m_locoClip, m_animPhase, true, moving ? 0.16f : 0.28f);
+            if (wanted != m_animState) m_animPhase = 0.0f;
             m_animState = wanted;
-            m_animPhase = 0.0f;
+            m_locoClip = wantedClip;
         }
         if (m_animState == AnimState::Walk) {
-            m_animPhase += movedXZ / (kWalkCycleMeters * ModelScale()); // distance-driven: no foot sliding
+            const float cycle = (m_locoClip == kAnimTorchWalk) ? kTorchWalkCycleMeters : kWalkCycleMeters;
+            m_animPhase += movedXZ / (cycle * ModelScale()); // distance-driven: no foot sliding
         } else {
-            m_animPhase += dt / kIdleDurationSec;
+            m_animPhase += dt / ClipDuration(m_locoClip);
         }
         m_animPhase -= std::floor(m_animPhase); // loop
     }
@@ -708,8 +746,8 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
     switch (m_animState) {
         case AnimState::Attack:
         case AnimState::Hurt:   animUpdated = ApplyClipPose(m_playClip, m_animPhase, false); break;
-        case AnimState::Walk:   animUpdated = ApplyClipPose(kAnimWalk, m_animPhase, true); break;
-        default:                animUpdated = ApplyClipPose(kAnimIdle, m_animPhase, true); break;
+        case AnimState::Walk:
+        default:                animUpdated = ApplyClipPose(m_locoClip, m_animPhase, true); break;
     }
     const Vector3 worldVel = (dt > 0.0001f)
         ? Vector3{ (m_position.x - posBefore.x) / dt, 0.0f, (m_position.z - posBefore.z) / dt }
@@ -751,7 +789,9 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
             const Vector3 handPosition = { hand.m12, hand.m13, hand.m14 };
             const Vector3 direction = Vector3Normalize(Vector3Subtract(target, handPosition));
             const Vector3 arrowCenter = Vector3Add(handPosition, Vector3Scale(direction, 0.40f));
-            m_arrowProjectiles.emplace_back(arrowCenter, target);
+            auto onHit = std::move(m_pendingAttackImpact);
+            m_pendingAttackImpact = nullptr;
+            m_arrowProjectiles.emplace_back(arrowCenter, target, std::move(onHit));
         }
     }
 }
@@ -783,13 +823,41 @@ bool Player::HandToWorld(int bone, const Vector3& drawPos, float scale, Matrix& 
     return true;
 }
 
+bool Player::TorchToWorld(const Vector3& drawPos, float scale, Matrix& out) const {
+    Matrix finger;
+    if (!HandToWorld(m_handBoneL, drawPos, scale, finger)) return false;
+    // Centro anatomico del palmo chiuso: ~55% tra polso (LeftHand) e nocca del medio
+    // (LeftHandMiddle1), cosi' il manico sta dentro il palmo invece che sulla punta delle dita.
+    Vector3 palm{ finger.m12, finger.m13, finger.m14 };
+    Matrix wrist;
+    if (m_wristBoneL >= 0 && HandToWorld(m_wristBoneL, drawPos, scale, wrist)) {
+        const Vector3 wristPos{ wrist.m12, wrist.m13, wrist.m14 };
+        palm = Vector3Lerp(wristPos, palm, 0.55f);
+    }
+    const Vector3 innerOffset = Vector3Transform(Vector3{ -0.032f * scale, 0.0f, 0.0f },
+                                                 MatrixRotateY(m_visualYaw));
+    palm = Vector3Add(palm, innerOffset);
+    // Asse torcia (+Z del modello, impugnatura all'origine, testa a +0.42):
+    // verticale (+Y) cosi' il manico esce dritto dal pugno chiuso da ogni angolazione.
+    Vector3 axis{ 0.0f, 1.0f, 0.0f };
+    axis = Vector3Transform(axis, MatrixRotateY(m_visualYaw));
+    const Vector3 ref = (std::fabs(axis.y) < 0.9f) ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(ref, axis));
+    const Vector3 up = Vector3CrossProduct(axis, side);
+    // Impugnatura centrata sul manico nel mezzo del palmo chiuso.
+    const Vector3 origin = Vector3Subtract(palm, Vector3Scale(axis, 0.04f * scale));
+    out = MatrixIdentity();
+    out.m0 = side.x * scale; out.m1 = side.y * scale; out.m2 = side.z * scale;
+    out.m4 = up.x * scale;   out.m5 = up.y * scale;   out.m6 = up.z * scale;
+    out.m8 = axis.x * scale; out.m9 = axis.y * scale; out.m10 = axis.z * scale;
+    out.m12 = origin.x; out.m13 = origin.y; out.m14 = origin.z;
+    return true;
+}
+
 bool Player::LeftHandTorchFlamePosition(Vector3& out) const {
-    Matrix hand;
-    if (!HandToWorld(m_handBoneL, m_position, ModelScale(), hand)) return false;
-    const Matrix swordRotation = MatrixMultiply(
-        MatrixRotateZ(-90.0f * DEG2RAD), MatrixRotateY(90.0f * DEG2RAD));
-    hand = MatrixMultiply(swordRotation, hand);
-    out = Vector3Transform(Vector3{ 0.0f, 0.0f, 0.42f }, hand);
+    Matrix torch;
+    if (!TorchToWorld(m_position, ModelScale(), torch)) return false;
+    out = Vector3Transform(Vector3{ 0.0f, 0.0f, 0.42f }, torch);
     return true;
 }
 
@@ -797,7 +865,13 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale, const Shader* 
     if (!m_itemVisuals) return;
 
     // The bow clip of the player drives the bow's own animation (string, limbs, nocked arrow).
-    const float bowPhase = (m_animState == AnimState::Attack && m_playClip == kAnimBow) ? m_animPhase : -1.0f;
+    float bowPhase = -1.0f;
+    if (m_animState == AnimState::Attack && m_playClip == kAnimBow) bowPhase = m_animPhase;
+    else if (m_animState == AnimState::Attack && m_playClip == kAnimBowDraw)
+        bowPhase = (m_animPhase * kBowDrawDurationSec) / (kBowDrawDurationSec + kBowShootDurationSec);
+    else if (m_animState == AnimState::Attack && m_playClip == kAnimBowShoot)
+        bowPhase = (kBowDrawDurationSec + m_animPhase * kBowShootDurationSec) /
+                   (kBowDrawDurationSec + kBowShootDurationSec);
 
     struct Slot { core::ItemId id; int bone; };
     const Slot slots[2] = { { m_character.equipment.rightHand, m_handBoneR },
@@ -814,12 +888,19 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale, const Shader* 
         Matrix hand;
         if (HandToWorld(bone, drawPos, scale, hand)) {
             if (ItemVisuals::UsesLeftHand(s.id)) {
+                // Flip di 180 gradi attorno all'asse lungo dell'arco (X locale):
+                // ventre in avanti, corda dal lato del player. Prima era al contrario.
                 const Matrix bowRotation = MatrixMultiply(
+                    MatrixRotateX(180.0f * DEG2RAD),
                     MatrixMultiply(
-                        MatrixRotateX(90.0f * DEG2RAD),
-                        MatrixRotateZ(90.0f * DEG2RAD)),
-                    MatrixRotateY(180.0f * DEG2RAD));
+                        MatrixMultiply(
+                            MatrixRotateX(90.0f * DEG2RAD),
+                            MatrixRotateZ(90.0f * DEG2RAD)),
+                        MatrixRotateY(180.0f * DEG2RAD)));
                 hand = MatrixMultiply(bowRotation, hand);
+            } else if (s.id == core::items::Torch) {
+                // Torcia: verticale dal palmo, non rotazione da spada.
+                TorchToWorld(drawPos, scale, hand);
             } else {
                 // Rotazione per spade e armi da mischia:
                 // Ruotata di 180° rispetto a prima per orientare la punta della lama in avanti
@@ -829,6 +910,76 @@ void Player::RenderHeldItems(const Vector3& drawPos, float scale, const Shader* 
                 hand = MatrixMultiply(swordRotation, hand);
             }
             m_itemVisuals->DrawInHand(s.id, hand, bowPhase, overrideShader);
+
+            // Corda dinamica (quella baked e' stata tolta dal GLB): due segmenti
+            // dalle estremita' dei flettenti al punto di aggancio. A riposo e'
+            // dritta; durante BowDraw il punto viene tirato fino alla mano destra;
+            // al rilascio scatta dritta con una breve vibrazione smorzata.
+            if (ItemVisuals::UsesLeftHand(s.id) &&
+                (s.id == core::items::Bow || s.id == core::items::StarfallBow)) {
+                float drawAmount = 0.0f;
+                float vibration = 0.0f;
+                bool nockedArrow = false;
+                if (m_animState == AnimState::Attack && m_playClip == kAnimBowDraw) {
+                    const float t = std::clamp((m_animPhase - 0.55f) / 0.45f, 0.0f, 1.0f);
+                    drawAmount = t * t * (3.0f - 2.0f * t);
+                    nockedArrow = t > 0.0f;
+                } else if (m_animState == AnimState::Attack && m_playClip == kAnimBowShoot) {
+                    if (m_animPhase < 0.12f) { drawAmount = 1.0f; nockedArrow = true; }
+                    else {
+                        const float t = m_animPhase - 0.12f;
+                        vibration = std::sin(t * 90.0f) * 0.035f * std::exp(-t * 14.0f);
+                    }
+                } else if (m_animState == AnimState::Attack && m_playClip == kAnimBow) {
+                    if (m_animPhase < 0.60f) {
+                        const float t = std::clamp((m_animPhase - 0.35f) / 0.25f, 0.0f, 1.0f);
+                        drawAmount = t * t * (3.0f - 2.0f * t);
+                        nockedArrow = t > 0.0f;
+                    } else {
+                        const float t = m_animPhase - 0.60f;
+                        vibration = std::sin(t * 90.0f) * 0.035f * std::exp(-t * 14.0f);
+                    }
+                }
+
+                // Estremita' locali dell'arco: a piena tensione i flettenti si
+                // piegano verso il player (come nella clip baked dell'arco).
+                const float tipX = 0.585f - 0.046f * drawAmount;
+                const float tipY = 0.090f + 0.110f * drawAmount;
+                const Vector3 tipTop = Vector3Transform(Vector3{ tipX, tipY, 0.0f }, hand);
+                const Vector3 tipBottom = Vector3Transform(Vector3{ -tipX, tipY, 0.0f }, hand);
+                Vector3 nock = Vector3Transform(Vector3{ 0.0f, 0.16f, 0.0f }, hand);
+
+                if (drawAmount > 0.0f) {
+                    Matrix rightHand;
+                    if (HandToWorld(m_handBoneR, drawPos, scale, rightHand)) {
+                        const Vector3 palm{ rightHand.m12, rightHand.m13, rightHand.m14 };
+                        nock = Vector3Lerp(nock, palm, drawAmount);
+                    }
+                }
+                if (vibration != 0.0f) {
+                    const Vector3 origin{ hand.m12, hand.m13, hand.m14 };
+                    const Vector3 stringSide = Vector3Normalize(Vector3Subtract(
+                        Vector3Transform(Vector3{ 0.0f, 1.0f, 0.0f }, hand), origin));
+                    nock = Vector3Add(nock, Vector3Scale(stringSide, vibration * scale));
+                }
+
+                const Color stringColor{ 232, 222, 190, 255 };
+                DrawCylinderEx(tipTop, nock, 0.006f * scale, 0.006f * scale, 5, stringColor);
+                DrawCylinderEx(nock, tipBottom, 0.006f * scale, 0.006f * scale, 5, stringColor);
+
+                // Freccia agganciata alla corda, punta verso il bersaglio.
+                if (nockedArrow && m_character.QuiverArrowCount() > 0) {
+                    Vector3 target = m_attackTarget;
+                    target.y += 0.65f;
+                    const Vector3 aim = Vector3Normalize(Vector3Subtract(target, nock));
+                    const Vector3 center = Vector3Add(nock, Vector3Scale(aim, 0.38f * scale));
+                    const Quaternion rotation = QuaternionFromVector3ToVector3(Vector3{ 0.0f, 0.0f, 1.0f }, aim);
+                    const Matrix arrowToWorld = MatrixMultiply(
+                        QuaternionToMatrix(rotation),
+                        MatrixTranslate(center.x, center.y, center.z));
+                    m_itemVisuals->DrawInHand(core::items::Arrow, arrowToWorld, -1.0f, overrideShader);
+                }
+            }
         }
     }
 

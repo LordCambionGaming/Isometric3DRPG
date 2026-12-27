@@ -15,6 +15,7 @@ struct DynamicLight {
     float intensity = 1.0f;  // moltiplicatore sul colore
     float flicker = 0.0f;    // 0 = fissa, 1 = torcia viva
     bool flame = false;      // disegna anche la fiamma emissiva
+    float flameScale = 1.0f; // scala della fiamma proporzionata all'oggetto
 };
 
 class LightingSystem {

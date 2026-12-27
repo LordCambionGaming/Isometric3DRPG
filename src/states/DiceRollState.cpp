@@ -26,7 +26,7 @@ core::WeaponDef CurrentWeapon(const Game* game) {
         return c.ActiveWeapon();
     }
     core::WeaponDef fist;
-    fist.name   = "Pugno";
+    fist.name   = lang::Get("item.unarmed");
     fist.damage = core::DiceExpr{ 1, 1 };   // 1d1 = danno fisso 1
     fist.range  = 1.5f;
     return fist;
@@ -304,10 +304,23 @@ void DiceRollState::Exit() {
 
     if (m_attackResult.isHit && m_damageRolled) {
         m_damageApplied = true;
-        m_target->TakeDamage(m_damageResult.totalDamage);
-    }
-
-    if (m_attackResult.isHit) {
+        Mob* target = m_target;
+        const int dmg = m_damageResult.totalDamage;
+        Player* player = m_game ? m_game->GetPlayer() : nullptr;
+        // Mette in pausa l'AI del bersaglio finche' l'animazione d'attacco/freccia non termina.
+        if (target) target->PauseAI(3.0f);
+        // Applica il danno solo quando l'animazione d'attacco termina (o quando la freccia colpisce il bersaglio).
+        const bool started = player && player->StartAttack(target->GetPosition(), [target, dmg]() {
+            if (target) {
+                target->ResumeAI();
+                if (target->IsAlive()) target->TakeDamage(dmg);
+            }
+        });
+        if (!started && target) {
+            target->ResumeAI();
+            target->TakeDamage(dmg);
+        }
+    } else if (m_attackResult.isHit) {
         if (Player* player = m_game ? m_game->GetPlayer() : nullptr)
             player->StartAttack(m_target->GetPosition());
     }

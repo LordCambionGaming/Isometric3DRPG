@@ -28,8 +28,12 @@ public:
     float GetHPFraction() const { return m_maxHP > 0 ? (float)m_currentHP / (float)m_maxHP : 0.0f; }
 
     bool IsAlive() const { return m_currentHP > 0; }
+    bool IsDeathFinished() const { return !IsAlive() && m_deathTimer <= 0.0f; }
     bool IsAttackable() const { return m_type != MobType::Pacific && IsAlive(); }
-    void SetHovered(bool hovered) { m_hovered = hovered; }
+    bool IsInteractable() const override { return IsAlive(); }
+    Color GetOutlineColor() const override { return m_type == MobType::Pacific ? GOLD : YELLOW; }
+    bool ShouldShowOutline() const override { return IsAlive() && Entity::ShouldShowOutline(); }
+    std::vector<ui::InteractionAction> GetInteractionActions() const override;
 
     // Timer di despawn quando il player si allontana dal mob.
     bool UpdateDespawnTimer(float dt, bool isFar, float despawnDelaySec) {
@@ -44,8 +48,10 @@ public:
     float GetDespawnTimer() const { return m_despawnTimer; }
 
     virtual void TakeDamage(int damage) {
+        const bool wasAlive = IsAlive();
         m_currentHP = std::max(0, m_currentHP - damage);
-        if (damage > 0 && IsAlive()) m_visual.PlayHurt();
+        if (damage > 0) m_visual.PlayHurt();
+        if (wasAlive && !IsAlive()) m_deathTimer = kDeathAnimDuration;
     }
 
     // Aspetto umanoide (stesso human base del player, animazioni vere).
@@ -62,6 +68,9 @@ public:
     // teletrasportarsi, con la clip Walk legata alla distanza.
     void MoveToAnimated(Vector3 target, float durationSeconds);
     bool IsMoving() const { return m_moveDuration > 0.0f && m_moveTimer < m_moveDuration; }
+    void PauseAI(float seconds) { m_aiPauseTimer = std::max(m_aiPauseTimer, seconds); }
+    void ResumeAI() { m_aiPauseTimer = 0.0f; }
+    bool IsAIPaused() const { return m_aiPauseTimer > 0.0f; }
     BoundingBox GetBounds() const override;
 
     virtual void Heal(int amount) {
@@ -87,8 +96,10 @@ protected:
     Vector3 m_moveTo{};
     float m_moveTimer = 0.0f;
     float m_moveDuration = 0.0f;
-    bool m_hovered = false;
     float m_despawnTimer = 0.0f;
+    float m_deathTimer = 0.0f;
+    float m_aiPauseTimer = 0.0f;
+    static constexpr float kDeathAnimDuration = 0.75f;
     core::ItemId m_weaponId = core::kNoItem;
 };
 

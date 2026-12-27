@@ -181,7 +181,7 @@ private:
     int m_sessionLoadTotalSteps = 1;
     int m_sessionLoadCompletedSteps = 0;
     float m_sessionLoadTimer = 0.0f;
-    std::string m_loadingMessage = "Preparazione del mondo";
+    std::string m_loadingMessage = "";
     core::Character m_pendingCharacter;
     int m_pendingFaction = -1;
     // Seed della sessione: si decide PRIMA di CreateGameSession() e da li'

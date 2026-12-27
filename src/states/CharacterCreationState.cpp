@@ -26,6 +26,18 @@ struct HairStyleDef {
     const char* label;
 };
 
+std::string LocalizedColorName(const char* label) {
+    std::string slug;
+    for (const char* p = label; *p; ++p) {
+        const char c = *p;
+        if (c >= 'A' && c <= 'Z') slug += static_cast<char>(c - 'A' + 'a');
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) slug += c;
+        else if (!slug.empty() && slug.back() != '_') slug += '_';
+    }
+    while (!slug.empty() && slug.back() == '_') slug.pop_back();
+    return lang::Get("character.color." + slug);
+}
+
 const HairStyleDef kMaleHairStyles[] = {
     { "crop", "Crop" },
     { "side_part", "Side part" },
@@ -980,11 +992,11 @@ void CharacterCreationState::Render() {
         std::string hairLabel = m_appearance.hairStyle;
         if (m_appearance.gender == core::Gender::Female) {
             for (int i = 0; i < kFemaleHairStyleCount; ++i) {
-                if (m_appearance.hairStyle == kFemaleHairStyles[i].id) { hairLabel = kFemaleHairStyles[i].label; break; }
+                if (m_appearance.hairStyle == kFemaleHairStyles[i].id) { hairLabel = lang::Get(std::string("character.hair.") + kFemaleHairStyles[i].id); break; }
             }
         } else {
             for (int i = 0; i < kMaleHairStyleCount; ++i) {
-                if (m_appearance.hairStyle == kMaleHairStyles[i].id) { hairLabel = kMaleHairStyles[i].label; break; }
+                if (m_appearance.hairStyle == kMaleHairStyles[i].id) { hairLabel = lang::Get(std::string("character.hair.") + kMaleHairStyles[i].id); break; }
             }
         }
         DrawLabel(font, TextFormat("<  %s  >", hairLabel.c_str()), left + 200.0f, y, 22.0f, rowColor(kRowAppHairStyle));
@@ -995,8 +1007,8 @@ void CharacterCreationState::Render() {
         DrawLabel(font, lang::Get("character.skin_color").c_str(), left, y, 22.0f, rowColor(kRowAppSkinColor));
         const int skinIdx = std::clamp(m_appearance.skinColorIndex, 0, kSkinPaletteCount - 1);
         DrawLabel(font, (m_row == kRowAppSkinColor && m_editingColor)
-                  ? TextFormat("<  %s  >", kSkinPalette[skinIdx].name)
-                  : TextFormat("[ %s ]", kSkinPalette[skinIdx].name),
+                  ? TextFormat("<  %s  >", LocalizedColorName(kSkinPalette[skinIdx].name).c_str())
+                  : TextFormat("[ %s ]", LocalizedColorName(kSkinPalette[skinIdx].name).c_str()),
                   left + 200.0f, y, 22.0f, rowColor(kRowAppSkinColor));
         DrawRectangleRec({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, kSkinPalette[skinIdx].color);
         DrawRectangleLinesEx({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);
@@ -1007,8 +1019,8 @@ void CharacterCreationState::Render() {
         DrawLabel(font, lang::Get("character.hair_color").c_str(), left, y, 22.0f, rowColor(kRowAppHairColor));
         const int hairIdx = std::clamp(m_appearance.hairColorIndex, 0, kHairPaletteCount - 1);
         DrawLabel(font, (m_row == kRowAppHairColor && m_editingColor)
-                  ? TextFormat("<  %s  >", kHairPalette[hairIdx].name)
-                  : TextFormat("[ %s ]", kHairPalette[hairIdx].name),
+                  ? TextFormat("<  %s  >", LocalizedColorName(kHairPalette[hairIdx].name).c_str())
+                  : TextFormat("[ %s ]", LocalizedColorName(kHairPalette[hairIdx].name).c_str()),
                   left + 200.0f, y, 22.0f, rowColor(kRowAppHairColor));
         DrawRectangleRec({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, kHairPalette[hairIdx].color);
         DrawRectangleLinesEx({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);

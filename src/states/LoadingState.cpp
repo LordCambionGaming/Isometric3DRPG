@@ -1,6 +1,7 @@
 #include "states/LoadingState.h"
 
 #include "core/Game.h"
+#include "core/Localization.h"
 #include "ui/GothicTheme.h"
 #include <raylib.h>
 
@@ -35,7 +36,7 @@ void LoadingState::Render() {
     const float barY = screenHeight * 0.57f;
 
     ClearBackground(background);
-    const char* title = "Preparazione del mondo";
+    const std::string titleText = lang::Get("loading.world"); const char* title = titleText.c_str();
     const Vector2 titleSize = MeasureTextEx(font, title, 30.0f, 1.0f);
     DrawTextEx(font, title, { (screenWidth - titleSize.x) * 0.5f, barY - 92.0f }, 30.0f, 1.0f, gold);
 
@@ -51,7 +52,7 @@ void LoadingState::Render() {
     }
     DrawRectangleRoundedLines({ barX, barY, barWidth, barHeight }, 0.5f, 8, Color{ 98, 91, 75, 255 });
 
-    const char* hint = "Il mondo viene generato in background";
+    const std::string hintText = lang::Get("loading.hint"); const char* hint = hintText.c_str();
     const Vector2 hintSize = MeasureTextEx(font, hint, 14.0f, 1.0f);
     DrawTextEx(font, hint, { (screenWidth - hintSize.x) * 0.5f, barY + 28.0f }, 14.0f, 1.0f, muted);
 }

@@ -677,7 +677,7 @@ void Game::CreateGameSession() {
 
     m_sessionLoadTimer = 0.0f;
 
-    m_loadingMessage = "Preparazione del mondo";
+    m_loadingMessage = lang::Get("loading.world");
     TraceLog(LOG_INFO, "[LOADING] passi totali: %d (chunk %d, modelli %d)", m_sessionLoadTotalSteps, (int)m_sessionChunks.size(), (int)m_sessionVillageAssets.size());
 
     m_sessionLoading = true;
@@ -728,7 +728,7 @@ void Game::AdvanceSessionLoadingStep(float deltaTime) {
 
         m_sessionLoadCompletedSteps++;
 
-        m_loadingMessage = "Preparazione del terreno";
+        m_loadingMessage = lang::Get("loading.terrain");
 
         if (m_audioManager) m_audioManager->UpdateMusic();
 
@@ -788,7 +788,7 @@ void Game::AdvanceSessionLoadingStep(float deltaTime) {
 
         m_sessionLoadCompletedSteps++;
 
-        m_loadingMessage = "Costruzione del villaggio";
+        m_loadingMessage = lang::Get("loading.village");
 
         if (m_audioManager) m_audioManager->UpdateMusic();
 
@@ -807,7 +807,7 @@ void Game::AdvanceSessionLoadingStep(float deltaTime) {
         }
         m_sessionNpcAssetIndex++;
         m_sessionLoadCompletedSteps++;
-        m_loadingMessage = "Risveglio degli abitanti";
+        m_loadingMessage = lang::Get("loading.inhabitants");
         TraceLog(LOG_INFO, "[LOADING] abitanti: %d/%d", m_sessionLoadCompletedSteps, m_sessionLoadTotalSteps);
         if (m_audioManager) m_audioManager->UpdateMusic();
         return;
@@ -1318,10 +1318,10 @@ void Game::EnterForestEncounter() {
     m_forestMobs.clear();
     const int roll = core::RollDie(3);
     if (roll == 1) {
-        m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{ -1.5f, 0.0f, -1.5f }, 10, 11));
-        m_forestMobs.push_back(std::make_unique<Animal>("Lupo Selvatico", Vector3{  1.8f, 0.0f, -2.2f }, 10, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_wolf"), Vector3{ -1.5f, 0.0f, -1.5f }, 10, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_wolf"), Vector3{  1.8f, 0.0f, -2.2f }, 10, 11));
     } else if (roll == 2) {
-        auto bandit = std::make_unique<Enemy>("Bandito del Bosco", Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12);
+        auto bandit = std::make_unique<Enemy>(lang::Get("mob.forest_bandit"), Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12);
         if (m_assetManager) {
             Shader lighting{};
             const Shader* lightingPtr = nullptr;
@@ -1334,7 +1334,7 @@ void Game::EnterForestEncounter() {
         }
         m_forestMobs.push_back(std::move(bandit));
     } else {
-        m_forestMobs.push_back(std::make_unique<Animal>("Cinghiale Selvatico", Vector3{ -1.2f, 0.0f, -1.8f }, 12, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_boar"), Vector3{ -1.2f, 0.0f, -1.8f }, 12, 11));
     }
 
     m_player->StopMovement({ 0.0f, 0.0f, 3.8f });
@@ -2306,14 +2306,14 @@ void Game::UpdateWildChickenSpawner(float dt) {
     const float despawnStartSq = kMobDespawnStartRadius * kMobDespawnStartRadius;
     const float hardDespawnSq = kMobHardDespawnRadius * kMobHardDespawnRadius;
 
-    // Galline uccise: bottino in inventario prima di rimuoverle.
+    // Galline uccise: bottino in inventario solo a fine animazione di morte.
     for (const auto& c : m_wildChickens)
-        if (c && !c->IsAlive()) GrantChickenDrop();
-    // Rimuove polli morti, troppo lontani (hard despawn) o rimasti lontani oltre il timer di despawn.
+        if (c && c->IsDeathFinished()) GrantChickenDrop();
+    // Rimuove polli morti (a fine animazione), troppo lontani (hard despawn) o rimasti lontani oltre il timer di despawn.
     m_wildChickens.erase(
         std::remove_if(m_wildChickens.begin(), m_wildChickens.end(),
             [&](const std::unique_ptr<Chicken>& c) {
-                if (!c || !c->IsAlive()) return true;
+                if (!c || c->IsDeathFinished()) return true;
                 const Vector3 cp = c->GetPosition();
                 const float dx = cp.x - playerPos.x;
                 const float dz = cp.z - playerPos.z;
@@ -2323,10 +2323,10 @@ void Game::UpdateWildChickenSpawner(float dt) {
             }),
         m_wildChickens.end());
 
-    // Aggiorna AI e minaccia di tutti i polli selvatici attivi.
+    // Aggiorna AI e minaccia di tutti i polli selvatici attivi (e il timer di morte di quelli caduti).
     for (auto& chicken : m_wildChickens) {
-        if (chicken && chicken->IsAlive()) {
-            chicken->SetThreatPosition(playerPos, true);
+        if (chicken && !chicken->IsDeathFinished()) {
+            if (chicken->IsAlive()) chicken->SetThreatPosition(playerPos, true);
             chicken->Update(dt);
         }
     }
@@ -2581,7 +2581,7 @@ void Game::Update(float deltaTime) {
         }
 
         m_testMob->Update(deltaTime);
-        if (!m_testMob->IsAlive()) {
+        if (m_testMob->IsDeathFinished()) {
             GrantChickenDrop();
             m_testMob.reset();
         }
@@ -2852,8 +2852,10 @@ void Game::Render() {
                 Vector3 flamePos;
                 if (eq.leftHand == core::items::Torch &&
                     m_player->LeftHandTorchFlamePosition(flamePos)) {
-                    m_lightingSystem->RegisterTorch(
-                        flamePos, 11.0f, 0.85f + 0.35f * darkness);
+                    // Luce e fiamma proporzionate alla torcia impugnata (testa ~0.13 m).
+                    m_lightingSystem->RegisterLight(
+                        { flamePos, Color{ 255, 168, 76, 255 },
+                          5.5f, 0.42f + 0.28f * darkness, 1.0f, true, 0.48f });
                 }
             }
             m_lightingSystem->BeginLightingMode(camera.position);
@@ -2937,8 +2939,8 @@ void Game::Render() {
             }
 
             for (const auto& chicken : m_wildChickens) {
-                if (chicken && chicken->IsAlive()) {
-                    chicken->SetHovered(m_hoveredMob == chicken.get());
+                if (chicken && !chicken->IsDeathFinished()) {
+                    chicken->SetHovered(chicken->IsAlive() && m_hoveredMob == chicken.get());
                     chicken->Render(camera);
                 }
             }
@@ -2956,7 +2958,7 @@ void Game::Render() {
 
 
 
-        if (worldVisible && m_hoveredMob) DrawBoundingBox(m_hoveredMob->GetBounds(), YELLOW);
+        if (worldVisible && m_hoveredMob) m_hoveredMob->RenderOutline();
 
         if (worldVisible && m_hoverTileX != -9999 && m_hoverTileZ != -9999) {
 
@@ -3647,7 +3649,7 @@ void Game::Render() {
 
                 }
 
-                m_interactionMenu.Open(target);
+                m_interactionMenu.Open(mob->BuildInteractable(std::move(target.actions)));
 
             } else if (m_village && m_village->BuildingDoorAtTile(bestTileX, bestTileZ) >= 0) {
 

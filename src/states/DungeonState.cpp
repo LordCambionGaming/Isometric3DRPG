@@ -841,7 +841,7 @@ void DungeonState::InteractNearby() {
             if (lootItem != core::kNoItem) {
                 sheet.AddItem(lootItem);
                 const core::ItemDef* def = core::GetItem(lootItem);
-                AddLog(lang::Get(rarityKey) + (def ? def->name : ""));
+                AddLog(lang::Get(rarityKey) + (def ? lang::ItemName(def->key) : std::string()));
             }
         }
         return;
@@ -890,7 +890,7 @@ void DungeonState::InteractNearby() {
             if (lootItem != core::kNoItem) {
                 sheet.AddItem(lootItem);
                 const core::ItemDef* def = core::GetItem(lootItem);
-                AddLog(lang::Get(rarityKey) + (def ? def->name : ""));
+                AddLog(lang::Get(rarityKey) + (def ? lang::ItemName(def->key) : std::string()));
             }
         }
         return;
@@ -1169,8 +1169,8 @@ void DungeonState::Update(float deltaTime) {
     }
     UpdateTrapsAndStealth();
     for (DungeonEnemy& e : m_enemies) {
-        if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
-        if (!e.mob->IsMoving()) e.mob->FaceToward(player->GetPosition());
+        if (e.floor != m_floor || !e.mob || e.mob->IsDeathFinished()) continue;
+        if (e.mob->IsAlive() && !e.mob->IsMoving()) e.mob->FaceToward(player->GetPosition());
         e.mob->Update(deltaTime);
     }
 
@@ -2184,11 +2184,11 @@ void DungeonState::RenderEnemies(const Camera3D& camera) {
     // nemico, applicati e disegnati uno alla volta (modello condiviso).
     const Ray ray = GetMouseRay(GetMousePosition(), camera);
     for (const DungeonEnemy& e : m_enemies) {
-        if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
+        if (e.floor != m_floor || !e.mob || e.mob->IsDeathFinished()) continue;
         e.mob->Render(camera);
-        if (m_enemyMenuMob == e.mob.get() ||
-            GetRayCollisionBox(ray, e.mob->GetBounds()).hit)
-            DrawBoundingBox(e.mob->GetBounds(), YELLOW);
+        e.mob->SetSelected(m_enemyMenuMob == e.mob.get());
+        e.mob->SetHovered(e.mob->IsAlive() && GetRayCollisionBox(ray, e.mob->GetBounds()).hit);
+        e.mob->RenderOutline();
     }
     // Stessa box gialla sul player in hover o a menu aperto.
     if (Player* player = m_game->GetPlayer()) {

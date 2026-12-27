@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "core/Localization.h"
 #include <vector>
 #include <algorithm>
 #include "core/Dice.h"
@@ -49,7 +50,7 @@ public:
         if (d20 == 1) roll.result = CombatResult::CriticalFailure;
         else if (d20 == 20) roll.result = CombatResult::CriticalSuccess;
         else roll.result = CombatResult::Normal;
-        roll.description = "Tiro D20: " + std::to_string(d20 + modifier);
+        roll.description = lang::Get("combat.d20_roll") + std::to_string(d20 + modifier);
         return roll;
     }
 
@@ -63,15 +64,15 @@ public:
         if (d20 == 1) {
             res.resultType = CombatResult::CriticalFailure;
             res.isHit = false;
-            res.log = "Fallimento Critico! (1 Naturale)";
+            res.log = lang::Get("combat.critical_failure");
         } else if (d20 == 20) {
             res.resultType = CombatResult::CriticalSuccess;
             res.isHit = true;
-            res.log = "Colpo Critico! (20 Naturale)";
+            res.log = lang::Get("combat.critical_success");
         } else {
             res.resultType = CombatResult::Normal;
             res.isHit = (res.totalAttack >= targetAC);
-            res.log = res.isHit ? "Colpito!" : "Mancato!";
+            res.log = lang::Get(res.isHit ? "combat.hit" : "combat.miss");
         }
         return res;
     }
@@ -87,7 +88,7 @@ public:
         res.diceTotal = sum;
         res.modifier = statModifier;
         res.totalDamage = std::max(1, sum + statModifier);
-        res.log = "Danno: " + std::to_string(res.totalDamage) +
+        res.log = lang::Get("combat.damage") + std::to_string(res.totalDamage) +
                   " (" + ToString(weaponDice) + " + " + std::to_string(statModifier) + ")";
         return res;
     }

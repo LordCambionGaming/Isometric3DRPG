@@ -291,7 +291,7 @@ void VillageInteriorState::Render() {
                 const Vector3 anchor{ hoveredChest->position.x, hoveredChest->position.y + 1.0f,
                                       hoveredChest->position.z };
                 const Vector2 screen = GetWorldToScreen(anchor, camera->GetCamera());
-                const std::string name = hoveredChest->looted ? "Cassa (Vuota)" : "Cassa (Saccheggia)";
+                const std::string name = lang::Get(hoveredChest->looted ? "interior.chest_empty" : "interior.chest_loot");
                 const Vector2 size = MeasureTextEx(font, name.c_str(), 20.0f, 1.5f);
                 const Rectangle label = { screen.x - size.x * 0.5f - 8.0f, screen.y - 30.0f,
                                            size.x + 16.0f, 26.0f };
