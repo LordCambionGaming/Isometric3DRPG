@@ -1,6 +1,7 @@
 #include "rendering/HumanoidVisual.h"
 
 #include "assets/AssetManager.h"
+#include "../physics/ClothPhysics.h"
 
 #include <cmath>
 #include <cstring>
@@ -503,6 +504,12 @@ void HumanoidVisual::Render(Vector3 position, float facingDegrees,
             for (Model* model : models) {
                 if (model && IsModelAnimationValid(*model, anim))
                     UpdateModelAnimation(*model, anim, frame);
+            }
+            if (m_female && m_equipment[0]) {
+                ClothPhysics::UpdateSkirtCloth(m_equipment[0], m_body, 0.0001f,
+                                               Vector3{ 0, 0, 0 }, facingDegrees * DEG2RAD, true,
+                                               Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false,
+                                               Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false);
             }
         }
     }

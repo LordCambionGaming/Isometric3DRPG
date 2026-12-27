@@ -279,7 +279,7 @@ void VillageInteriorState::Render() {
                 const Vector3 anchor{ hoveredNpc.position.x, hoveredNpc.position.y + 2.0f,
                                       hoveredNpc.position.z };
                 const Vector2 screen = GetWorldToScreen(anchor, camera->GetCamera());
-                const std::string name = lang::Get(hoveredNpc.id);
+                const std::string name = hoveredNpc.name.empty() ? lang::Get(hoveredNpc.id) : hoveredNpc.name;
                 const Vector2 size = MeasureTextEx(font, name.c_str(), 22.0f, 1.5f);
                 const Rectangle label = { screen.x - size.x * 0.5f - 10.0f, screen.y - 34.0f,
                                            size.x + 20.0f, 30.0f };

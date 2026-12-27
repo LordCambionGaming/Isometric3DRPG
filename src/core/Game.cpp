@@ -2807,8 +2807,11 @@ void Game::Render() {
                 for (const Vector3& tp : DungeonState::CurrentTorchPositions())
                     m_lightingSystem->RegisterTorch(tp, 9.0f, 1.15f);
             } else if (interiorVisible && m_village) {
+                // Negli interni camino/candele disegnano gia' la propria fiamma piccola:
+                // qui registriamo solo la luce (flame=false, niente doppia fiamma gigante).
                 for (const Vector3& lp : m_village->InteriorLightPositions(m_activeBuilding))
-                    m_lightingSystem->RegisterTorch(lp, 7.0f, 0.9f);
+                    m_lightingSystem->RegisterLight(
+                        { lp, Color{ 255, 174, 92, 255 }, 5.5f, 0.45f, 0.7f, false, 0.0f });
             } else if (worldVisible) {
                 if (m_village && m_world && darkness > 0.12f) {
                     // Bracieri del villaggio: la fiamma piccola la
@@ -3378,7 +3381,7 @@ void Game::Render() {
 
                 ui::Interactable target;
 
-                target.name = npc->id;
+                target.name = npc->name.empty() ? lang::Get(npc->id) : npc->name;
 
                 target.worldPosition = npc->position;
 

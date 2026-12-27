@@ -324,12 +324,16 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     if (bowDrawIdx >= 0 && kAnimBowDraw < count) { reordered[kAnimBowDraw] = anims[bowDrawIdx]; slotFilled[kAnimBowDraw] = true; }
     if (bowShootIdx >= 0 && kAnimBowShoot < count) { reordered[kAnimBowShoot] = anims[bowShootIdx]; slotFilled[kAnimBowShoot] = true; }
 
+    // Copia in un buffer privato del Player invece di modificare anims[] condiviso
+    // con AssetManager/NPC/mob (prima riordinare in-place corrompeva le clip degli NPC).
+    m_reorderedAnims.assign(anims, anims + count);
     for (int i = 0; i < kAnimClipCount && i < count; ++i) {
         if (slotFilled[i]) {
-            anims[i] = reordered[i];
+            m_reorderedAnims[static_cast<size_t>(i)] = reordered[static_cast<size_t>(i)];
             m_clipOk[static_cast<size_t>(i)] = true;
         }
     }
+    m_anims = m_reorderedAnims.data();
 
     // Idle is the only strictly required clip to enable animations
     if (!m_clipOk[static_cast<size_t>(kAnimIdle)]) {
@@ -338,9 +342,9 @@ void Player::SetAnimations(ModelAnimation* anims, int count) {
     }
     m_animsValid = true;
     TraceLog(LOG_INFO, "[PLAYER ANIM] %d clips in file (Idle=%d Walk=%d Attack=%d frames); Hurt %s, Attack1H %s, Attack2H %s, Bow %s",
-             count, anims[kAnimIdle].frameCount,
-             HasClip(kAnimWalk) ? anims[kAnimWalk].frameCount : 0,
-             HasClip(kAnimAttack) ? anims[kAnimAttack].frameCount : 0,
+             count, m_anims[kAnimIdle].frameCount,
+             HasClip(kAnimWalk) ? m_anims[kAnimWalk].frameCount : 0,
+             HasClip(kAnimAttack) ? m_anims[kAnimAttack].frameCount : 0,
              HasClip(kAnimHurt) ? "ok" : "missing", HasClip(kAnimAttack1H) ? "ok" : "missing",
              HasClip(kAnimAttack2H) ? "ok" : "missing", HasClip(kAnimBow) ? "ok" : "missing");
     ApplyClipPose(kAnimIdle, 0.0f);
@@ -1089,7 +1093,21 @@ void Player::RefreshPose() {
     const float phase = m_appliedPhase;
     const bool loop = m_appliedLoop;
     m_appliedPhase = -999.0f; // forza la riapplicazione
-    ApplyClipPose(clip, phase, loop);
+    const bool animUpdated = ApplyClipPose(clip, phase, loop);
+    if (animUpdated) {
+        // Riapplica subito la fisica della gonna/capelli: gli NPC/mob condividono
+        // lo stesso modello e ApplyClipPose sopra avrebbe cancellato gli offset cloth.
+        if (!m_equipmentModels.empty() && m_equipmentModels[0]) {
+            ClothPhysics::UpdateSkirtCloth(m_equipmentModels[0], m_model, 0.0001f,
+                                           Vector3{ 0, 0, 0 }, m_visualYaw, true,
+                                           Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false,
+                                           Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false);
+        }
+        if (m_hairModel) {
+            ClothPhysics::UpdateHairCloth(m_hairModel, m_model, 0.0001f,
+                                          Vector3{ 0, 0, 0 }, m_visualYaw, true);
+        }
+    }
 }
 
 void Player::Render() const {

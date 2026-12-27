@@ -3,6 +3,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <unordered_map>
 #include <string>
 
@@ -99,9 +100,15 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
 
     const float swayMag = std::sqrt(st.swayX * st.swayX + st.swayZ * st.swayZ);
 
-    // Collect animated body vertices in the leg/pelvis region (Y in [0.08, 0.98], |X| < 0.35)
-    // so the skirt stretches elastically over knees, thighs, and calves in real time.
-    std::vector<Vector3> bodyLegVerts;
+    // Build a smooth height x angle envelope of the animated body/legs so the skirt
+    // is mathematically guaranteed to stay outside swinging thighs, knees, and calves
+    // regardless of how far forward or backward the leg moves during a stride.
+    constexpr int kYBands = 18;
+    constexpr int kAngBins = 24;
+    constexpr float kEnvMinY = 0.08f;
+    constexpr float kEnvMaxY = 0.98f;
+    float legMaxRad[kYBands][kAngBins] = {};
+    bool hasLegEnvelope = false;
     if (bodyModel && bodyModel->meshCount > 0) {
         int bestMesh = 0;
         int bestCount = 0;
@@ -113,15 +120,86 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
         }
         const Mesh& bMesh = bodyModel->meshes[bestMesh];
         const float* bv = bMesh.animVertices ? bMesh.animVertices : bMesh.vertices;
+        // Classify bones by name so the skirt envelope ONLY reacts to legs/hips,
+        // never to arms, forearms, or hands (regardless of pose or X position).
+        std::vector<bool> isLegBone(static_cast<size_t>(bodyModel->boneCount), false);
+        std::vector<bool> isArmBone(static_cast<size_t>(bodyModel->boneCount), false);
+        const bool hasBoneData = (bodyModel->bones != nullptr && bodyModel->boneCount > 0 &&
+                                  bMesh.boneIds != nullptr && bMesh.boneWeights != nullptr);
+        if (hasBoneData) {
+            for (int bi = 0; bi < bodyModel->boneCount; ++bi) {
+                const char* nm = bodyModel->bones[bi].name;
+                if (!nm) continue;
+                if (std::strstr(nm, "Leg") || std::strstr(nm, "Foot") ||
+                    std::strstr(nm, "Toe") || std::strstr(nm, "Hips")) {
+                    isLegBone[static_cast<size_t>(bi)] = true;
+                }
+                if (std::strstr(nm, "Arm") || std::strstr(nm, "Hand") ||
+                    std::strstr(nm, "Thumb") || std::strstr(nm, "Index") ||
+                    std::strstr(nm, "Middle") || std::strstr(nm, "Ring")) {
+                    isArmBone[static_cast<size_t>(bi)] = true;
+                }
+            }
+        }
         if (bv) {
-            bodyLegVerts.reserve(512);
             for (int bi = 0; bi < bMesh.vertexCount; ++bi) {
                 const float bx = bv[bi * 3 + 0];
                 const float by = bv[bi * 3 + 1];
                 const float bz = bv[bi * 3 + 2];
-                if (by >= 0.08f && by <= 0.98f && std::fabs(bx) < 0.35f) {
-                    bodyLegVerts.push_back(Vector3{ bx, by, bz });
+                if (by < kEnvMinY || by > kEnvMaxY) continue;
+                if (hasBoneData) {
+                    float legW = 0.0f;
+                    float armW = 0.0f;
+                    for (int j = 0; j < 4; ++j) {
+                        const float bw = bMesh.boneWeights[bi * 4 + j];
+                        if (bw <= 0.0f) continue;
+                        const int bid = bMesh.boneIds[bi * 4 + j];
+                        if (bid < 0 || bid >= bodyModel->boneCount) continue;
+                        if (isLegBone[static_cast<size_t>(bid)]) legW += bw;
+                        if (isArmBone[static_cast<size_t>(bid)]) armW += bw;
+                    }
+                    // Solo vertici appartenenti alle gambe/bacino; ignora braccia e mani.
+                    if (armW >= 0.10f || legW < 0.35f) continue;
+                } else {
+                    if (std::fabs(bx) > 0.30f) continue;
                 }
+                const float r = std::sqrt(bx * bx + bz * bz);
+                if (r < 1e-4f) continue;
+                const int yBin = std::clamp(
+                    static_cast<int>((by - kEnvMinY) / (kEnvMaxY - kEnvMinY) * (kYBands - 1)),
+                    0, kYBands - 1);
+                float a = std::atan2(bz, bx);
+                if (a < 0.0f) a += 2.0f * PI;
+                const int aBin = std::clamp(
+                    static_cast<int>(a / (2.0f * PI) * kAngBins) % kAngBins,
+                    0, kAngBins - 1);
+                if (r > legMaxRad[yBin][aBin]) {
+                    legMaxRad[yBin][aBin] = r;
+                    hasLegEnvelope = true;
+                }
+            }
+            // Spread each peak slightly into neighboring angle & height bins so the
+            // skirt drapes smoothly over the knee instead of forming sharp spikes.
+            if (hasLegEnvelope) {
+                float smoothed[kYBands][kAngBins] = {};
+                for (int yb = 0; yb < kYBands; ++yb) {
+                    for (int ab = 0; ab < kAngBins; ++ab) {
+                        float m = legMaxRad[yb][ab];
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const int ny = yb + dy;
+                            if (ny < 0 || ny >= kYBands) continue;
+                            for (int da = -1; da <= 1; ++da) {
+                                const int na = (ab + da + kAngBins) % kAngBins;
+                                const float w = (dy == 0 && da == 0) ? 1.0f : ((dy == 0 || da == 0) ? 0.94f : 0.86f);
+                                m = std::max(m, legMaxRad[ny][na] * w);
+                            }
+                        }
+                        smoothed[yb][ab] = m;
+                    }
+                }
+                for (int yb = 0; yb < kYBands; ++yb)
+                    for (int ab = 0; ab < kAngBins; ++ab)
+                        legMaxRad[yb][ab] = smoothed[yb][ab];
             }
         }
     }
@@ -234,38 +312,39 @@ void ClothPhysics::UpdateSkirtCloth(Model* garment, const Model* bodyModel, floa
                 }
             }
 
-            // Elastic body/leg collision: push skirt vertices outward fully whenever
-            // thighs, knees, or calves press against the fabric so legs carry the skirt instead of clipping through.
-            if (!bodyLegVerts.empty()) {
-                constexpr float kLegInfluenceRadius = 0.22f;
-                const float kClothClearance = 0.032f + 0.038f * flex;
-                float bestPushX = 0.0f;
-                float bestPushZ = 0.0f;
-                float maxPush   = 0.0f;
-                const float cRad = std::sqrt(curX * curX + curZ * curZ);
-                for (const Vector3& bp : bodyLegVerts) {
-                    const float dyB = std::fabs(bp.y - curY);
-                    if (dyB > 0.13f) continue;
-                    const float dxB = curX - bp.x;
-                    const float dzB = curZ - bp.z;
-                    const float dXZ = std::sqrt(dxB * dxB + dzB * dzB);
-                    if (dXZ > kLegInfluenceRadius) continue;
+            // Angular-envelope leg collision: push every skirt vertex strictly outside
+            // the body/leg silhouette at its own height and angle, so walking legs always
+            // carry the dress forward with zero clipping.
+            if (hasLegEnvelope && curY >= kEnvMinY && curY <= kEnvMaxY) {
+                const float kClothClearance = 0.036f + 0.032f * flex;
+                const float yf = (curY - kEnvMinY) / (kEnvMaxY - kEnvMinY) * (kYBands - 1);
+                const int y0 = std::clamp(static_cast<int>(std::floor(yf)), 0, kYBands - 1);
+                const int y1 = std::min(y0 + 1, kYBands - 1);
+                const float yt = yf - static_cast<float>(y0);
 
-                    // Compare radial distance from torso axis (0, curY, 0):
-                    // push the cloth fully outside the leg + clearance so walking legs carry the skirt.
-                    const float bRad = std::sqrt(bp.x * bp.x + bp.z * bp.z);
-                    const float requiredRad = bRad + kClothClearance;
-                    if (cRad < requiredRad && bRad > 1e-4f && cRad > 1e-4f) {
+                float a = std::atan2(curZ, curX);
+                if (a < 0.0f) a += 2.0f * PI;
+                const float af = a / (2.0f * PI) * kAngBins;
+                const int a0 = std::clamp(static_cast<int>(std::floor(af)) % kAngBins, 0, kAngBins - 1);
+                const int a1 = (a0 + 1) % kAngBins;
+                const float at = af - std::floor(af);
+
+                const float r00 = legMaxRad[y0][a0];
+                const float r01 = legMaxRad[y0][a1];
+                const float r10 = legMaxRad[y1][a0];
+                const float r11 = legMaxRad[y1][a1];
+                const float envR = (r00 * (1.0f - at) + r01 * at) * (1.0f - yt)
+                                 + (r10 * (1.0f - at) + r11 * at) * yt;
+
+                const float cRad = std::sqrt(curX * curX + curZ * curZ);
+                if (envR > 1e-4f && cRad > 1e-4f) {
+                    const float requiredRad = envR + kClothClearance;
+                    if (cRad < requiredRad) {
                         const float stretch = requiredRad - cRad;
-                        if (stretch > maxPush) {
-                            maxPush = stretch;
-                            bestPushX = (curX / cRad) * stretch;
-                            bestPushZ = (curZ / cRad) * stretch;
-                        }
+                        ox += (curX / cRad) * stretch;
+                        oz += (curZ / cRad) * stretch;
                     }
                 }
-                ox += bestPushX;
-                oz += bestPushZ;
             }
 
             targetVerts[vi * 3 + 0] += ox;

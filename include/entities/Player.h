@@ -153,7 +153,8 @@ private:
     static constexpr float kAttackTurnSpeedDeg = 900.0f; // yaw speed while turning to the attack target
 
     // Visual animation state (no gameplay state)
-    ModelAnimation* m_anims = nullptr; // non-owning (AssetManager)
+    ModelAnimation* m_anims = nullptr; // non-owning (AssetManager) or points into m_reorderedAnims
+    std::vector<ModelAnimation> m_reorderedAnims; // private reordered view so shared cache is never mutated
     int m_animCount = 0;
     bool m_animsValid = false;
     std::array<bool, kAnimClipCount> m_clipOk{};  // clip exists and matches the model
