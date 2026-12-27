@@ -68,7 +68,8 @@ void SettingsState::Render() {
                         { lang::Get("settings.reset"), "" },
                         { lang::Get("settings.back"), "" }
         };
-                ui::menu::Draw(lang::Get("settings.title").c_str(), lang::Get("settings.subtitle").c_str(), items, m_selectedOption);
+                m_menuSubtitle = lang::Get("settings.subtitle");
+                ui::menu::Draw(lang::Get("settings.title").c_str(), m_menuSubtitle.c_str(), items, m_selectedOption);
         return;
     }
 
@@ -80,7 +81,8 @@ void SettingsState::Render() {
     items.push_back({ lang::Get("settings.reset"), "" });
     items.push_back({ lang::Get("settings.back"), "" });
     const std::string controlsSubtitle = lang::Get(m_waitingForKey ? "settings.press_key" : "settings.controls_subtitle");
-    ui::menu::Draw(lang::Get("settings.controls").c_str(), controlsSubtitle.c_str(), items, m_selectedOption);
+    m_menuSubtitle = controlsSubtitle;
+    ui::menu::Draw(lang::Get("settings.controls").c_str(), m_menuSubtitle.c_str(), items, m_selectedOption);
 }
 
 void SettingsState::ApplyGeneralSetting(int direction) {
@@ -126,12 +128,12 @@ void SettingsState::HandleInput() {
         constexpr int itemCount = 10;
         const Vector2 mouse = GetMousePosition();
         const bool mouseClicked = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
-        const int clickedOption = mouseClicked ? ui::menu::OptionAt(mouse, itemCount) : -1;
+        const int clickedOption = mouseClicked ? ui::menu::OptionAt(mouse, itemCount, m_menuSubtitle.c_str()) : -1;
 
         // --- Slider drag (immediate, no two-step needed) ---
         if (m_draggingSlider >= 0) {
             if (IsMouseButtonDown(MOUSE_LEFT_BUTTON)) {
-                const Rectangle slider = ui::menu::SliderBounds(m_draggingSlider, itemCount);
+                const Rectangle slider = ui::menu::SliderBounds(m_draggingSlider, itemCount, m_menuSubtitle.c_str());
                 const float normalized = Clamp((mouse.x - slider.x) / slider.width, 0.0f, 1.0f);
                 const float value = std::round(normalized * 20.0f) / 20.0f;
                 AudioManager* audio = m_game ? m_game->GetAudioManager() : nullptr;
@@ -148,8 +150,8 @@ void SettingsState::HandleInput() {
 
         // --- Direct arrow clicks on stepper row (resolution, row 2): immediate, no two-step ---
         if (mouseClicked && clickedOption == 2) {
-            const Rectangle leftArrow  = ui::menu::StepperLeftArrowBounds(2, itemCount);
-            const Rectangle rightArrow = ui::menu::StepperRightArrowBounds(2, itemCount);
+            const Rectangle leftArrow  = ui::menu::StepperLeftArrowBounds(2, itemCount, m_menuSubtitle.c_str());
+            const Rectangle rightArrow = ui::menu::StepperRightArrowBounds(2, itemCount, m_menuSubtitle.c_str());
             if (CheckCollisionPointRec(mouse, leftArrow)) {
                 m_selectedOption = 2;
                 m_lastClickedOption = -1;
@@ -166,9 +168,9 @@ void SettingsState::HandleInput() {
 
         // --- Direct slider start / click for volume rows (4-6): immediate ---
         if (mouseClicked && clickedOption >= 4 && clickedOption <= 6) {
-            const Rectangle slider  = ui::menu::SliderBounds(clickedOption, itemCount);
-            const Rectangle hitArea = { slider.x - 6.0f, ui::menu::OptionBounds(clickedOption, itemCount).y,
-                                        slider.width + 12.0f, ui::menu::OptionBounds(clickedOption, itemCount).height };
+            const Rectangle slider  = ui::menu::SliderBounds(clickedOption, itemCount, m_menuSubtitle.c_str());
+            const Rectangle hitArea = { slider.x - 6.0f, ui::menu::OptionBounds(clickedOption, itemCount, m_menuSubtitle.c_str()).y,
+                                        slider.width + 12.0f, ui::menu::OptionBounds(clickedOption, itemCount, m_menuSubtitle.c_str()).height };
             if (CheckCollisionPointRec(mouse, hitArea)) {
                 m_selectedOption = clickedOption;
                 m_lastClickedOption = -1;
@@ -264,7 +266,7 @@ void SettingsState::HandleInput() {
 
     const int itemCount = static_cast<int>(core::KeyBindings::ActionCount()) + 2;
     const bool mouseClicked = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
-    const int clickedOption = mouseClicked ? ui::menu::OptionAt(GetMousePosition(), itemCount) : -1;
+    const int clickedOption = mouseClicked ? ui::menu::OptionAt(GetMousePosition(), itemCount, m_menuSubtitle.c_str()) : -1;
 
     // --- Minecraft-style two-step for controls page ---
     bool shouldActivate = false;

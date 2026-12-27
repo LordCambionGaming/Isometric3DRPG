@@ -4,10 +4,17 @@
 
 namespace core {
 
-struct PointLight {
+// Luce dinamica registrata per questo frame da una fonte vera del
+// mondo (torcia, lanterna, forgia, player di notte). Ogni frame le
+// fonti si registrano, BeginLightingMode sceglie le 8 piu' vicine
+// alla camera e le manda allo shader con flicker per-luce.
+struct DynamicLight {
     Vector3 position;
     Color color;
-    float radius;
+    float radius = 7.0f;     // metri di portata
+    float intensity = 1.0f;  // moltiplicatore sul colore
+    float flicker = 0.0f;    // 0 = fissa, 1 = torcia viva
+    bool flame = false;      // disegna anche la fiamma emissiva
 };
 
 class LightingSystem {
@@ -30,21 +37,41 @@ public:
     void SetTimeOfDay(float time) { m_timeOfDay = time; }
     Color GetSkyColor() const;
 
+    // Registro luci del frame: Game lo svuota, le fonti vere si
+    // registrano, poi BeginLightingMode sceglie le piu' vicine.
     void ClearLights();
-    void AddPointLight(Vector3 pos, Color color, float radius);
+    void RegisterLight(const DynamicLight& light);
+    void RegisterTorch(Vector3 pos, float radius = 8.0f, float intensity = 1.0f);
+    void RegisterLantern(Vector3 pos, float radius = 9.0f, float intensity = 0.9f);
+    // Buio di scena: 0 mondo aperto, ~0.75 dungeon (contano le torce).
+    void SetSceneDarkness(float value) {
+        m_sceneDarkness = value < 0.0f ? 0.0f : (value > 0.9f ? 0.9f : value);
+    }
+    // Quanto e' buio fuori (0 giorno pieno, 1 notte): per la
+    // lanterna del player e le lanterne dei villaggi.
+    float Darkness() const;
 
-    // Apply lighting to the shader before drawing 3D
     void BeginLightingMode(Vector3 cameraPos);
-    void AddTorch(Vector3 pos, float radius = 7.0f, float strength = 1.0f);
     void EndLightingMode();
+    // Fiamme emissive animate delle luci con flame=true, disegnate
+    // dopo EndLightingMode (niente particelle: billboard a strati).
+    void DrawFlames(Camera3D camera);
 
     Shader GetShader() const { return m_lightingShader; }
 
     // Grafica: qualita' 0 bassa 1 media 2 alta, F9 cicla in gioco.
-    // graphics.cfg (quality particles volumetric grade) se presente.
+    // graphics.cfg (quality volumetric grade) se presente.
     int GetQuality() const { return m_quality; }
     void DrawSkyGradient(Camera3D camera);   // cielo HDRI procedurale 2D
-    void DrawParticles(Camera3D camera, Vector3 focus); // polvere/lucciole
+
+    // Post-processing vero: scena 3D in RenderTexture, poi bloom,
+    // motion blur, FXAA (qualita' 2), grade/vignette a schermo.
+    // Qualita' 0 = spento, disegno diretto. UI sempre dopo, nitida.
+    // BeginPost va dopo la shadow pass e prima del cielo/3D;
+    // EndPost subito dopo EndMode3D. Resize finestra gestito.
+    bool BeginPost(Color clearColor, Vector3 cameraTarget);
+    void EndPost();
+    bool PostActive() const { return m_postActive; }
 
     void InitShadows(int size = 2048);
 void BeginShadowPass(Vector3 focus);
@@ -52,6 +79,12 @@ void EndShadowPass();
 private:
 
     RenderTexture2D m_shadowRT{};
+    RenderTexture2D m_sceneRT{};
+    Shader m_postShader{};
+    bool m_postLoaded = false, m_postActive = false;
+    Vector3 m_prevCamTarget{}; bool m_hasPrevCam = false;
+    int m_locPostRes = -1, m_locPostVel = -1, m_locPostBlur = -1;
+    int m_locPostBloom = -1, m_locPostFxaa = -1;
 Matrix m_lightVP{};
 bool m_shadowsReady = false, m_shadowsThisFrame = false;
 int m_shadowSize = 2048;
@@ -61,7 +94,8 @@ int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexe
     Shader m_lightingShader;
     bool m_shaderLoaded;
 
-    std::vector<PointLight> m_lights;
+    std::vector<DynamicLight> m_lights;
+    float m_sceneDarkness = 0.0f;
 
     // Uniform locations
     int m_locAmbientColor;
@@ -82,7 +116,6 @@ int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexe
     int m_locTime = -1, m_locQuality = -1, m_locResolution = -1;
     int m_locGrade = -1, m_locVolumetric = -1;
     int m_quality = 1;
-    bool m_particles = true;
     float m_volumetric = 0.7f;
     float m_grade = 0.8f;
     bool m_settingsLoaded = false;

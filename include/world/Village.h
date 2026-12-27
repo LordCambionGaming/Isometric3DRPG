@@ -98,6 +98,9 @@ public:
     // abitante si costruisce sul modello del player.
     void SetHumanoidAssets(AssetManager* assets, const Shader* lightingShader);
     void HighlightBuilding(int index);
+    // Fazione vera del villaggio (la decide Game dal seed): colori
+    // tetti e bandiere sulle mura.
+    void SetVillageFaction(Vector3 center, int faction);
     std::vector<Rectangle> CollisionBounds() const;
     std::vector<Rectangle> RoadExclusionBounds() const;
     const VillageNpc* NpcAtTile(int tileX, int tileZ) const;
@@ -107,6 +110,12 @@ public:
     int BuildingDoorAtRay(const World& world, Ray ray) const;
     Vector3 BuildingDoorPosition(int buildingIndex) const;
     std::vector<Vector3> NpcPositions() const;
+    // Posizioni vere delle lanterne (lantern_post) vicino a un punto,
+    // con quota terreno: le usa il sistema luci dinamico.
+    std::vector<Vector3> LanternPositions(const World& world, Vector3 near,
+                                          float maxDistance) const;
+    // Luci degli interni (forgia, candele cappella) in coordinate stanza.
+    std::vector<Vector3> InteriorLightPositions(int buildingIndex) const;
     std::vector<Vector3> NpcPositions(Vector3 center, float maxDistance) const;
     int NpcCount() const { return static_cast<int>(m_npcs.size()); }
     std::string BuildingNameKey(int buildingIndex) const;
@@ -142,6 +151,18 @@ private:
         bool alongX = true;
     };
 
+    // Piano del villaggio, deciso prima di piazzare qualsiasi cosa:
+    // piazza centrale, strade larghe verso le porte delle case e
+    // verso il cancello, lotti case, mura perimetrali. La maschera
+    // di occupazione (strade/piazza/porte) vieta prop e alberi li'.
+    struct VillagePlan {
+        Vector3 center{};
+        float yawDegrees = 0.0f;
+        std::uint32_t seed = 0;
+        int faction = 0;
+    };
+    struct RoadTile { int x = 0, z = 0; bool plaza = false; };
+
     bool AddVillageLayout(Vector3 center, float yawDegrees, unsigned int variantSeed = 0);
     void RebuildRoadRuns();
     void ApplyNpcAssets(VillageNpc& npc);
@@ -151,6 +172,8 @@ private:
     std::vector<Building> m_buildings;
     std::vector<Instance> m_instances;
     std::vector<RoadRun> m_roadRuns;
+    std::vector<VillagePlan> m_plans;
+    std::vector<RoadTile> m_roadTiles;
     std::vector<std::string> m_modelAssets;
     std::unordered_map<std::string, Model*> m_models;
     AssetManager* m_humanoidAssets = nullptr;

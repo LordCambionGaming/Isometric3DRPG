@@ -566,6 +566,7 @@ void Game::CreateGameSession() {
 
 
     m_village = std::make_unique<Village>(spawn);
+    m_village->SetVillageFaction(spawn, VillageFaction(spawn));
 
     if (m_camera) m_camera->CenterOn(spawnPos);
 
@@ -2595,6 +2596,7 @@ if (added) {
     const auto& centersNow = m_village->GetVillageCenters();
     for (std::size_t ci = centersBefore; ci < centersNow.size(); ++ci) {
         Vector3 c = centersNow[ci];
+        m_village->SetVillageFaction(c, VillageFaction(c));
         float r = 35.0f + (World::VillageHash(c.x, c.z, worldseed::SeedSalt(m_world->GetSeed(), worldseed::System::Villages)) * 15.0f);
         m_world->ForceDryArea(c.x, c.z, r);
     }
@@ -2724,12 +2726,74 @@ void Game::Render() {
 
 }
 
+        // Post vero: scena in RenderTexture (shadow gia' fatta prima,
+        // inventario/dadi dopo a schermo: mai RenderTexture annidate).
+        if (m_lightingSystem)
+            m_lightingSystem->BeginPost(
+                (interiorVisible || forestVisible || dungeonVisible)
+                    ? BLACK : m_lightingSystem->GetSkyColor(), camera.target);
         if (worldVisible && m_lightingSystem) m_lightingSystem->DrawSkyGradient(camera);
         m_renderer->BeginMode3D(camera);
 
 
 
-        if (m_lightingSystem) m_lightingSystem->BeginLightingMode(camera.position);
+        // Sistema luci dinamico: registro del frame dalle fonti vere
+        // della scena (torce dungeon/torre, lanterne villaggio,
+        // forgia/candele, lanterna del player col buio). Le 8 piu'
+        // vicine alla camera vanno allo shader.
+        if (m_lightingSystem) {
+            m_lightingSystem->ClearLights();
+            const float darkness = m_lightingSystem->Darkness();
+            m_lightingSystem->SetSceneDarkness(
+                dungeonVisible ? 0.72f : interiorVisible ? 0.5f :
+                forestVisible ? 0.25f : 0.0f);
+            if (dungeonVisible) {
+                for (const Vector3& tp : DungeonState::CurrentTorchPositions())
+                    m_lightingSystem->RegisterTorch(tp, 9.0f, 1.15f);
+            } else if (interiorVisible && m_village) {
+                for (const Vector3& lp : m_village->InteriorLightPositions(m_activeBuilding))
+                    m_lightingSystem->RegisterTorch(lp, 7.0f, 0.9f);
+            } else if (worldVisible) {
+                if (m_village && m_world && darkness > 0.12f) {
+                    for (const Vector3& lp : m_village->LanternPositions(
+                             *m_world, camera.target, 55.0f))
+                        m_lightingSystem->RegisterLantern(lp, 10.0f,
+                                                          0.35f + 0.75f * darkness);
+                }
+                // Torce ai lati del portone delle torri vicine (stesse
+                // coordinate locali di RenderTower, ruotate col yaw).
+                if (m_player) {
+                    const Vector3 pPos = m_player->GetPosition();
+                    for (const auto& [id, tower] : m_towers) {
+                        if (GetDungeonProgress(id).collapsed) continue;
+                        const float dx = pPos.x - tower.position.x;
+                        const float dz = pPos.z - tower.position.z;
+                        if (dx * dx + dz * dz > 70.0f * 70.0f) continue;
+                        const float yaw = tower.yawDegrees * 3.14159265f / 180.0f;
+                        for (int side = -1; side <= 1; side += 2) {
+                            const float lx = side * 2.75f, lz = 5.0f;
+                            m_lightingSystem->RegisterTorch(
+                                { tower.position.x + lx * std::cos(yaw) + lz * std::sin(yaw),
+                                  tower.position.y + 4.55f,
+                                  tower.position.z - lx * std::sin(yaw) + lz * std::cos(yaw) },
+                                10.0f, 0.45f + 0.8f * darkness);
+                        }
+                    }
+                }
+            }
+            // Lanterna del player: si accende col buio (e in dungeon
+            // resta una luce debole per leggere la stanza).
+            if (m_player && (darkness > 0.25f || dungeonVisible)) {
+                Vector3 pp = m_player->GetPosition();
+                pp.y += 1.5f;
+                const float k = dungeonVisible ? 0.35f
+                                               : (darkness - 0.25f) / 0.75f;
+                m_lightingSystem->RegisterLight(
+                    { pp, Color{ 255, 190, 120, 255 }, 8.0f, 0.25f + 0.65f * k,
+                      0.25f, false });
+            }
+            m_lightingSystem->BeginLightingMode(camera.position);
+        }
 
 
 
@@ -2820,8 +2884,7 @@ void Game::Render() {
 
 
         if (m_lightingSystem) m_lightingSystem->EndLightingMode();
-        if (worldVisible && m_lightingSystem)
-            m_lightingSystem->DrawParticles(camera, m_player ? m_player->GetPosition() : camera.target);
+        if (m_lightingSystem) m_lightingSystem->DrawFlames(camera);
 
 
 
@@ -2860,6 +2923,7 @@ void Game::Render() {
 
 
         m_renderer->EndMode3D();
+        if (m_lightingSystem) m_lightingSystem->EndPost(); // UI dopo, nitida
 
         if (worldVisible && m_testMob) {
 

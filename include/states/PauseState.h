@@ -13,6 +13,7 @@ public:
 private:
     int m_selectedOption;
     int m_lastClickedOption = -1; // Minecraft-style: first click selects, second click activates
+    std::string m_menuSubtitle; // stessa stringa per Draw e OptionAt
     float m_saveMessageTimer = 0.0f;
     std::string m_saveMessageKey;
 };

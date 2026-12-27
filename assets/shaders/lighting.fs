@@ -161,9 +161,11 @@ void main()
         float dist = length(lv);
         float r = lightRadii[i];
         if (dist < r) {
+            // Attenuazione fisica: inverso del quadrato con finestra
+            // morbida che chiude a zero sul raggio della luce.
             float x = dist / r;
-            float att = clamp(1.0 - x * x, 0.0, 1.0);
-            att *= att;
+            float window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+            float att = window * window / (1.0 + pow(dist / (r * 0.38), 2.0));
             color += shade(N, V, lv / dist, toLinear(lightColors[i]) * 3.2 * att, albedo, rough, metal, 0.0);
         }
     }

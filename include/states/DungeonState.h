@@ -30,6 +30,8 @@ public:
     // Disegno 3D del piano corrente: chiamato da Game::Render dentro
     // BeginMode3D, come ForestEncounterState::RenderClearing.
     static void RenderDungeon(Game* game, Ray hoverRay);
+    // Posizioni fiamma delle torce vere del piano corrente.
+    static std::vector<Vector3> CurrentTorchPositions();
     // Nemici 3D del piano corrente: chiamato da Game::Render in BeginMode3D.
     void RenderEnemies(const Camera3D& camera);
 

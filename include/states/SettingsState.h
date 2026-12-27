@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include "states/GameState.h"
 class SettingsState : public GameState {
 public:
@@ -14,6 +15,7 @@ private:
     Page m_page = Page::General;
     int m_selectedOption = 0;
     int m_lastClickedOption = -1; // Minecraft-style: first click selects, second click activates
+    std::string m_menuSubtitle; // stessa stringa per Draw e OptionAt
     bool m_waitingForKey = false;
     int m_draggingSlider = -1;
 

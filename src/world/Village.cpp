@@ -426,6 +426,8 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
     // con colori di tetto diversi e oggetti suoi. Niente villaggi
     // fotocopia in attesa del rifacimento serio.
     const std::uint32_t villageSeed=VillageHashSeed(center,variantSeed,0x56494C4Cu);
+    m_plans.push_back({ center, villageYawDegrees, villageSeed,
+                        static_cast<int>(villageSeed % 3u) });
     const bool mirrored=((villageSeed>>4)&1u)!=0u;
     const float mirrorSign=mirrored?-1.0f:1.0f;
     int buildingVariantIndex=0;
@@ -492,18 +494,37 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
             prop.center=center;
             prop.position=rotatePosition({std::cos(angle)*radius,0.0f,
                                           std::sin(angle)*radius});
-            // Niente oggetti dentro le case o in mezzo al sentiero.
+            // Maschera di occupazione del piano: niente oggetti su
+            // strade (distanza dal SEGMENTO, non dai punti), piazza,
+            // davanti alle porte o dentro i lotti delle case.
             bool blocked=false;
+            const float plazaDist=std::sqrt(prop.position.x*prop.position.x+
+                                            prop.position.z*prop.position.z);
+            if(plazaDist<7.0f) blocked=true;
+            auto segDist=[&](Vector2 a,Vector2 b,Vector2 p){
+                const float abx=b.x-a.x, abz=b.y-a.y;
+                const float len2=abx*abx+abz*abz;
+                float t=len2>0.001f?((p.x-a.x)*abx+(p.y-a.y)*abz)/len2:0.0f;
+                t=t<0.0f?0.0f:(t>1.0f?1.0f:t);
+                const float dx=p.x-(a.x+abx*t), dz=p.y-(a.y+abz*t);
+                return std::sqrt(dx*dx+dz*dz);
+            };
+            const Vector2 pp{prop.position.x,prop.position.z};
+            // Strada maestra piazza -> cancello sud (+Z locale).
+            const Vector2 gateLocal=RotateLocal(0.0f,30.0f,villageYawDegrees);
+            if(segDist({0.0f,0.0f},gateLocal,pp)<2.6f) blocked=true;
             for(std::size_t bi=buildingStart;bi<m_buildings.size()&&!blocked;++bi){
                 const Building& b=m_buildings[bi];
                 const float dx=prop.position.x-b.position.x;
                 const float dz=prop.position.z-b.position.z;
-                if(dx*dx+dz*dz<30.0f) blocked=true;
-                for(const Vector2& rp:b.roadPath){
-                    const float rx=prop.position.x-rp.x;
-                    const float rz=prop.position.z-rp.y;
-                    if(rx*rx+rz*rz<2.6f) blocked=true;
-                }
+                if(dx*dx+dz*dz<42.0f) blocked=true;   // lotto casa + margine
+                for(std::size_t si=1;si<b.roadPath.size()&&!blocked;++si)
+                    if(segDist(b.roadPath[si-1],b.roadPath[si],pp)<2.6f) blocked=true;
+                // Davanti alla porta: sgombro sempre.
+                const Vector2 doorOff=RotateLocal(b.doorStep.x,b.doorStep.z+1.2f,b.yawDegrees);
+                const float ddx=prop.position.x-(b.position.x+doorOff.x);
+                const float ddz=prop.position.z-(b.position.z+doorOff.y);
+                if(ddx*ddx+ddz*ddz<7.0f) blocked=true;
             }
             if(blocked) continue;
             prop.yawDegrees=static_cast<float>((h>>13)%360u)+villageYawDegrees;
@@ -513,6 +534,23 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
                 m_modelAssets.push_back(prop.asset);
             m_instances.push_back(std::move(prop));
         }
+    }
+
+    // Lanterne garantite: angoli della piazza e cancello. Stanno
+    // fuori dalle strade per costruzione e alimentano le luci vere.
+    for(const Vector2& lp : { Vector2{5.2f,5.2f}, Vector2{-5.2f,5.2f},
+                              Vector2{5.2f,-5.2f}, Vector2{-5.2f,-5.2f},
+                              Vector2{3.4f,25.5f}, Vector2{-3.4f,25.5f} }){
+        Instance lantern;
+        lantern.asset="village/props/lantern_post.glb";
+        lantern.center=center;
+        lantern.position=rotatePosition({lp.x,0.0f,lp.y});
+        lantern.yawDegrees=villageYawDegrees;
+        lantern.scale=1.0f;
+        lantern.tint=Color{232,224,212,255};
+        if(std::find(m_modelAssets.begin(),m_modelAssets.end(),lantern.asset)==m_modelAssets.end())
+            m_modelAssets.push_back(lantern.asset);
+        m_instances.push_back(std::move(lantern));
     }
 
     const auto homeFor=[&](VillageNpcRole role,int fallback){const std::string kind=BuildingKindForRole(role); for(int index=static_cast<int>(buildingStart);index<static_cast<int>(m_buildings.size());++index){if(m_buildings[static_cast<std::size_t>(index)].kind==kind) return index;} const int buildingCount=static_cast<int>(m_buildings.size())-static_cast<int>(buildingStart); return buildingCount==0?-1:static_cast<int>(buildingStart)+fallback%buildingCount;};
@@ -541,7 +579,45 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
 
 }
 
-void Village::RebuildRoadRuns(){m_roadRuns.clear(); std::unordered_set<std::int64_t> remainingRoadTiles; for(const Building& building:m_buildings){for(std::size_t segment=1;segment<building.roadPath.size();++segment){const Vector2 from=building.roadPath[segment-1]; const Vector2 to=building.roadPath[segment]; const float distance=std::fabs(to.x-from.x)+std::fabs(to.y-from.y); const int steps=std::max(1,static_cast<int>(std::ceil(distance))); for(int step=0;step<=steps;++step){const float amount=static_cast<float>(step)/static_cast<float>(steps); const int tileX=static_cast<int>(std::floor(building.center.x+from.x+(to.x-from.x)*amount)); const int tileZ=static_cast<int>(std::floor(building.center.z+from.y+(to.y-from.y)*amount)); remainingRoadTiles.insert((static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ));}}} std::vector<std::pair<int,int>> orderedRoadTiles; orderedRoadTiles.reserve(remainingRoadTiles.size()); for(const std::int64_t key:remainingRoadTiles) orderedRoadTiles.emplace_back(static_cast<std::int32_t>(static_cast<std::uint64_t>(key)>>32),static_cast<std::int32_t>(static_cast<std::uint32_t>(key))); std::sort(orderedRoadTiles.begin(),orderedRoadTiles.end(),[](const auto& left,const auto& right){return left.second==right.second?left.first<right.first:left.second<right.second;}); const auto roadKey=[](int tileX,int tileZ){return (static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ);}; for(const auto& tile:orderedRoadTiles){if(remainingRoadTiles.erase(roadKey(tile.first,tile.second))==0) continue; int tileCount=1; while(remainingRoadTiles.erase(roadKey(tile.first+tileCount,tile.second))>0) ++tileCount; m_roadRuns.push_back({{tile.first+0.5f,tile.second+0.5f},tileCount,true});} while(!remainingRoadTiles.empty()){const std::uint64_t key=static_cast<std::uint64_t>(*remainingRoadTiles.begin()); const int tileX=static_cast<std::int32_t>(key>>32); const int tileZ=static_cast<std::int32_t>(static_cast<std::uint32_t>(key)); remainingRoadTiles.erase(static_cast<std::int64_t>(key)); int tileCount=1; while(remainingRoadTiles.erase(roadKey(tileX,tileZ+tileCount))>0) ++tileCount; m_roadRuns.push_back({{tileX+0.5f,tileZ+0.5f},tileCount,false});}}
+void Village::RebuildRoadRuns(){m_roadRuns.clear(); std::unordered_set<std::int64_t> remainingRoadTiles; for(const Building& building:m_buildings){for(std::size_t segment=1;segment<building.roadPath.size();++segment){const Vector2 from=building.roadPath[segment-1]; const Vector2 to=building.roadPath[segment]; const float distance=std::fabs(to.x-from.x)+std::fabs(to.y-from.y); const int steps=std::max(1,static_cast<int>(std::ceil(distance))); for(int step=0;step<=steps;++step){const float amount=static_cast<float>(step)/static_cast<float>(steps); const int tileX=static_cast<int>(std::floor(building.center.x+from.x+(to.x-from.x)*amount)); const int tileZ=static_cast<int>(std::floor(building.center.z+from.y+(to.y-from.y)*amount)); remainingRoadTiles.insert((static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ));}}} std::vector<std::pair<int,int>> orderedRoadTiles; orderedRoadTiles.reserve(remainingRoadTiles.size()); for(const std::int64_t key:remainingRoadTiles) orderedRoadTiles.emplace_back(static_cast<std::int32_t>(static_cast<std::uint64_t>(key)>>32),static_cast<std::int32_t>(static_cast<std::uint32_t>(key))); std::sort(orderedRoadTiles.begin(),orderedRoadTiles.end(),[](const auto& left,const auto& right){return left.second==right.second?left.first<right.first:left.second<right.second;}); const auto roadKey=[](int tileX,int tileZ){return (static_cast<std::int64_t>(static_cast<std::uint32_t>(tileX))<<32)|static_cast<std::uint32_t>(tileZ);}; for(const auto& tile:orderedRoadTiles){if(remainingRoadTiles.erase(roadKey(tile.first,tile.second))==0) continue; int tileCount=1; while(remainingRoadTiles.erase(roadKey(tile.first+tileCount,tile.second))>0) ++tileCount; m_roadRuns.push_back({{tile.first+0.5f,tile.second+0.5f},tileCount,true});} while(!remainingRoadTiles.empty()){const std::uint64_t key=static_cast<std::uint64_t>(*remainingRoadTiles.begin()); const int tileX=static_cast<std::int32_t>(key>>32); const int tileZ=static_cast<std::int32_t>(static_cast<std::uint32_t>(key)); remainingRoadTiles.erase(static_cast<std::int64_t>(key)); int tileCount=1; while(remainingRoadTiles.erase(roadKey(tileX,tileZ+tileCount))>0) ++tileCount; m_roadRuns.push_back({{tileX+0.5f,tileZ+0.5f},tileCount,false});}
+
+    // Caselle strada VERE del piano: larghe 3, piazza a disco e
+    // strada maestra fino al cancello. Render le disegna cobble con
+    // bordi; la maschera prop usa le stesse linee.
+    m_roadTiles.clear();
+    std::unordered_set<std::int64_t> seenTiles;
+    auto addTile=[&](int tx,int tz,bool plaza){
+        if(seenTiles.insert(roadKey(tx,tz)).second)
+            m_roadTiles.push_back({tx,tz,plaza});
+    };
+    auto addSegment=[&](Vector2 a,Vector2 b){
+        const float dist=std::fabs(b.x-a.x)+std::fabs(b.y-a.y);
+        const int steps=std::max(1,static_cast<int>(std::ceil(dist*2.0f)));
+        for(int i=0;i<=steps;++i){
+            const float t=static_cast<float>(i)/static_cast<float>(steps);
+            const float x=a.x+(b.x-a.x)*t, z=a.y+(b.y-a.y)*t;
+            for(int dz=-1;dz<=1;++dz) for(int dx=-1;dx<=1;++dx)
+                if(std::abs(dx)+std::abs(dz)<=1)
+                    addTile(static_cast<int>(std::floor(x))+dx,
+                            static_cast<int>(std::floor(z))+dz,false);
+        }
+    };
+    for(const Building& building:m_buildings)
+        for(std::size_t seg=1;seg<building.roadPath.size();++seg)
+            addSegment({building.center.x+building.roadPath[seg-1].x,
+                        building.center.z+building.roadPath[seg-1].y},
+                       {building.center.x+building.roadPath[seg].x,
+                        building.center.z+building.roadPath[seg].y});
+    for(const VillagePlan& plan:m_plans){
+        const Vector2 gate=RotateLocal(0.0f,34.0f,plan.yawDegrees);
+        addSegment({plan.center.x,plan.center.z},
+                   {plan.center.x+gate.x,plan.center.z+gate.y});
+        for(int dz=-6;dz<=6;++dz) for(int dx=-6;dx<=6;++dx)
+            if(dx*dx+dz*dz<=30)
+                addTile(static_cast<int>(std::floor(plan.center.x))+dx,
+                        static_cast<int>(std::floor(plan.center.z))+dz,true);
+    }
+}
 
 void Village::ApplyNpcAssets(VillageNpc& npc){
     const std::size_t index=static_cast<std::size_t>(npc.role);
@@ -735,6 +811,7 @@ bool Village::PruneDistantVillages(Vector3 position, float maxDistance) {
 
     if(m_highlightedBuilding>=0&&m_highlightedBuilding<static_cast<int>(buildingRemap.size())){m_highlightedBuilding=buildingRemap[static_cast<std::size_t>(m_highlightedBuilding)];}
 
+    std::vector<VillagePlan> keptPlans; for(VillagePlan& plan:m_plans){if(keepCenter(plan.center)) keptPlans.push_back(plan);} m_plans=std::move(keptPlans);
     m_buildings=std::move(keptBuildings); m_instances=std::move(keptInstances); m_npcs=std::move(keptNpcs); m_chests=std::move(keptChests); m_villageCenters=std::move(keptCenters); RebuildRoadRuns(); return true;
 
 }
@@ -768,6 +845,28 @@ std::vector<Rectangle> Village::CollisionBounds() const {
         addLocalObstacle(building,building.halfWidth-wall*0.5f,0.0f,wall,building.halfDepth*2.0f);
         addLocalObstacle(building,0.0f,-building.halfDepth+wall*0.5f,building.halfWidth*2.0f,wall);
         addLocalObstacle(building,0.0f,building.halfDepth-wall*0.5f,building.halfWidth*2.0f,wall);
+    }
+
+    // Mura perimetrali del piano (quadrato lato 54, cancello sud
+    // largo ~9): segmenti da 3 m, torri agli angoli. Cancello libero.
+    for(const VillagePlan& plan:m_plans){
+        const float half=27.0f;
+        auto wallSeg=[&](float lx,float lz,float w,float d){
+            const Vector2 off=RotateLocal(lx,lz,plan.yawDegrees);
+            const float yaw=plan.yawDegrees*DEG2RAD;
+            const float hx=std::fabs(std::cos(yaw))*w*0.5f+std::fabs(std::sin(yaw))*d*0.5f;
+            const float hz=std::fabs(std::sin(yaw))*w*0.5f+std::fabs(std::cos(yaw))*d*0.5f;
+            const float wx=plan.center.x+off.x, wz=plan.center.z+off.y;
+            bounds.push_back({wx-hx,wz-hz,hx*2.0f,hz*2.0f});
+        };
+        for(float t=-half+1.5f;t<half;t+=3.0f){
+            wallSeg(t,-half,3.0f,1.0f);
+            if(std::fabs(t)>4.5f) wallSeg(t,half,3.0f,1.0f);
+            wallSeg(-half,t,1.0f,3.0f);
+            wallSeg(half,t,1.0f,3.0f);
+        }
+        for(int sx=-1;sx<=1;sx+=2) for(int sz=-1;sz<=1;sz+=2)
+            wallSeg(sx*half,sz*half,3.4f,3.4f);
     }
 
     for(const Instance& instance:m_instances){if(instance.buildingIndex>=0||instance.collisionRadius<0.75f||instance.asset.rfind("village/props/",0)!=0) continue; const Vector2 offset=RotateLocal(instance.position.x,instance.position.z,0.0f); const float radius=instance.collisionRadius*instance.scale; bounds.push_back({instance.center.x+instance.position.x+offset.x-radius,instance.center.z+instance.position.z+offset.y-radius,radius*2.0f,radius*2.0f});}
@@ -831,49 +930,299 @@ std::string Village::BuildingKind(int buildingIndex) const {if(buildingIndex<0||
 #define DrawCube DrawLitCube
 
 void Village::Render(const World& world, Vector3 playerPosition) const {
+    const float time = static_cast<float>(GetTime());
+    // Colori fazione: Alba Cremisi, Marea Lunare, Eclisse Dorata.
+    static const Color kFaction[3] = {
+        { 165, 44, 38, 255 }, { 44, 74, 130, 255 }, { 196, 148, 42, 255 } };
+    static const Color kRoof[3] = {
+        { 138, 72, 48, 255 }, { 74, 82, 96, 255 }, { 150, 118, 66, 255 } };
+    const Color stone{ 124, 114, 100, 255 };
+    const Color stoneDark{ 92, 84, 72, 255 };
+    const Color timber{ 84, 58, 36, 255 };
+    const Color timberDark{ 62, 42, 26, 255 };
+    const Color plaster{ 196, 178, 148, 255 };
+    const Color windowWarm{ 255, 190, 96, 255 };
 
-    const float roadRenderRange=(world.GetRenderRadius()+1.0f)*world.GetConfig().chunkSize*world.GetConfig().tileSize;
+    auto planFor = [&](Vector3 center) -> const VillagePlan* {
+        for (const VillagePlan& plan : m_plans)
+            if (std::fabs(plan.center.x - center.x) < 0.5f &&
+                std::fabs(plan.center.z - center.z) < 0.5f) return &plan;
+        return nullptr;
+    };
+    // Box in coordinate locali a un'origine ruotata (casa o piano).
+    auto localBox = [&](Vector3 origin, float yawDeg, float lx, float ly, float lz,
+                        float w, float h, float d, Color c) {
+        const Vector2 off = RotateLocal(lx, lz, yawDeg);
+        DrawLitBoxYaw({ origin.x + off.x, origin.y + ly, origin.z + off.y },
+                      w, h, d, yawDeg, c);
+    };
+    // Box inclinata (falda tetto): matrice locale + pitch su X.
+    auto pitchBox = [&](Vector3 origin, float yawDeg, float lx, float ly, float lz,
+                        float w, float h, float d, float pitchDeg, Color c) {
+        const Vector2 off = RotateLocal(lx, lz, yawDeg);
+        if (!g_hasLitCubeModel) {
+            g_litCubeModel = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
+            g_hasLitCubeModel = true;
+        }
+        if (g_hasCubeShader) g_litCubeModel.materials[0].shader = g_cubeShader;
+        rlPushMatrix();
+        rlTranslatef(origin.x + off.x, origin.y + ly, origin.z + off.y);
+        rlRotatef(yawDeg, 0.0f, 1.0f, 0.0f);
+        rlRotatef(pitchDeg, 1.0f, 0.0f, 0.0f);
+        DrawModelEx(g_litCubeModel, { 0, 0, 0 }, { 0, 1, 0 }, 0.0f,
+                    { w, h, d }, c);
+        rlPopMatrix();
+    };
+    // Bandiera fazione animata: asta + telo a segmenti che ondeggia.
+    auto banner = [&](Vector3 origin, float yawDeg, float lx, float ly, float lz,
+                      int faction, float scale) {
+        localBox(origin, yawDeg, lx, ly, lz, 0.09f * scale, 2.6f * scale,
+                 0.09f * scale, timberDark);
+        for (int i = 0; i < 4; ++i) {
+            const float wave = std::sin(time * 3.2f + i * 0.9f +
+                                        origin.x * 0.37f + origin.z * 0.53f);
+            localBox(origin, yawDeg,
+                     lx + (0.28f + i * 0.34f) * scale,
+                     ly + (0.95f - i * 0.07f) * scale + wave * 0.05f * scale,
+                     lz + wave * 0.10f * scale,
+                     0.36f * scale, (1.05f - i * 0.13f) * scale, 0.05f,
+                     kFaction[faction % 3]);
+        }
+    };
 
-    // Sentieri di terra battuta tra le case: macchie irregolari
-    // sovrapposte, bordi morbidi, marroni spenti che cambiano da
-    // casella a casella. Niente lastre grigie squadrate.
-    for(const RoadRun& run:m_roadRuns){
-        for(int tileIndex=0;tileIndex<run.tileCount;++tileIndex){
-            const float tileX=run.start.x+(run.alongX?static_cast<float>(tileIndex):0.0f);
-            const float tileZ=run.start.y+(run.alongX?0.0f:static_cast<float>(tileIndex));
-            const Vector3 tile{tileX,0.0f,tileZ};
-            if(!IsChunkVisible(world,tile,playerPosition)||world.IsWaterAt(tileX,tileZ)) continue;
-            const float ground=world.GetHeightAt(tileX,tileZ);
-            const std::uint32_t h=VillageHashSeed({tileX,0.0f,tileZ},0u,0x44495254u);
-            static const Color kDirt[]={
-                {122,98,70,255},{112,88,62,255},{132,106,76,255},
-                {104,82,58,255},{118,94,68,255}};
-            // Macchia principale larga, ruotata a caso, e una seconda
-            // piu' piccola sopra: il bordo non e' mai una linea dritta.
-            const float jitterX=(static_cast<float>((h>>3)%21u)-10.0f)*0.02f;
-            const float jitterZ=(static_cast<float>((h>>8)%21u)-10.0f)*0.02f;
-            DrawLitBoxYaw({tileX+jitterX,ground+0.03f,tileZ+jitterZ},
-                          1.45f,0.05f,1.30f,
-                          static_cast<float>((h>>13)%50u)-25.0f,
-                          kDirt[h%5u]);
-            DrawLitBoxYaw({tileX-jitterZ,ground+0.055f,tileZ+jitterX},
-                          1.05f,0.05f,0.90f,
-                          static_cast<float>((h>>19)%70u)-35.0f,
-                          kDirt[(h>>4)%5u]);
-            // Sassolini e chiazze chiare qua e la'.
-            if((h>>23)%3u==0u)
-                DrawLitBoxYaw({tileX+jitterZ*1.6f,ground+0.07f,tileZ-jitterX*1.6f},
-                              0.34f,0.06f,0.28f,
-                              static_cast<float>((h>>25)%90u),
-                              Color{150,132,104,255});
+    // Strade e piazza del piano: cobble a caselle larghe 3 con bordi
+    // scuri dove la strada finisce. Niente macchie a caso sui path.
+    {
+        std::unordered_set<std::int64_t> roadSet;
+        for (const RoadTile& t : m_roadTiles)
+            roadSet.insert((static_cast<std::int64_t>(static_cast<std::uint32_t>(t.x)) << 32) |
+                           static_cast<std::uint32_t>(t.z));
+        auto isRoad = [&](int x, int z) {
+            return roadSet.count((static_cast<std::int64_t>(static_cast<std::uint32_t>(x)) << 32) |
+                                 static_cast<std::uint32_t>(z)) != 0;
+        };
+        static const Color kCobble[] = {
+            { 128, 116, 98, 255 }, { 118, 106, 90, 255 },
+            { 138, 124, 104, 255 }, { 108, 98, 84, 255 } };
+        static const Color kPlaza[] = {
+            { 142, 128, 106, 255 }, { 132, 118, 98, 255 },
+            { 150, 136, 114, 255 }, { 124, 112, 94, 255 } };
+        for (const RoadTile& tile : m_roadTiles) {
+            const float x = tile.x + 0.5f, z = tile.z + 0.5f;
+            if (!IsChunkVisible(world, { x, 0, z }, playerPosition) ||
+                world.IsWaterAt(x, z)) continue;
+            const float ground = world.GetHeightAt(x, z);
+            const std::uint32_t h = VillageHashSeed({ x, 0, z }, 0u, 0xC0BB1Eu);
+            const Color c = tile.plaza ? kPlaza[h % 4] : kCobble[h % 4];
+            DrawLitBoxYaw({ x, ground + 0.035f, z }, 1.02f, 0.07f, 1.02f, 0.0f, c);
+            // Bordo: pietre scure sul lato senza strada.
+            if (!isRoad(tile.x + 1, tile.z))
+                DrawLitBoxYaw({ x + 0.48f, ground + 0.06f, z }, 0.14f, 0.12f, 1.0f, 0.0f, stoneDark);
+            if (!isRoad(tile.x - 1, tile.z))
+                DrawLitBoxYaw({ x - 0.48f, ground + 0.06f, z }, 0.14f, 0.12f, 1.0f, 0.0f, stoneDark);
+            if (!isRoad(tile.x, tile.z + 1))
+                DrawLitBoxYaw({ x, ground + 0.06f, z + 0.48f }, 1.0f, 0.12f, 0.14f, 0.0f, stoneDark);
+            if (!isRoad(tile.x, tile.z - 1))
+                DrawLitBoxYaw({ x, ground + 0.06f, z - 0.48f }, 1.0f, 0.12f, 0.14f, 0.0f, stoneDark);
         }
     }
 
+    // Case medievali vere, procedurali: base pietra, intonaco con
+    // timber frame, tetto spiovente tegole/paglia per fazione,
+    // finestre calde, porta sul fronte, camino. Posizioni, porte e
+    // interni restano quelli di sempre.
+    for (std::size_t bi = 0; bi < m_buildings.size(); ++bi) {
+        const Building& b = m_buildings[bi];
+        const float x = b.center.x + b.position.x;
+        const float z = b.center.z + b.position.z;
+        if (!IsChunkVisible(world, { x, 0, z }, playerPosition)) continue;
+        const VillagePlan* plan = planFor(b.center);
+        const int faction = plan ? plan->faction : 0;
+        const std::uint32_t h = VillageHashSeed(b.center,
+            plan ? plan->seed : 0u, 0xCA5Au + static_cast<std::uint32_t>(bi) * 7919u);
+        const float ground = world.GetHeightAt(x, z);
+        const Vector3 origin{ x, ground, z };
+        const float yaw = b.yawDegrees;
+        const float hw = b.halfWidth, hd = b.halfDepth;
+        const bool tall = b.kind == "hall" || b.kind == "inn" || b.kind == "townhouse";
+        const float wallH = tall ? 4.6f : 3.3f;
+        const Color wallTint = (h % 3 == 0) ? Color{ 206, 188, 158, 255 }
+                             : (h % 3 == 1) ? plaster : Color{ 186, 166, 136, 255 };
+        const Color roof = (h >> 3) % 4 == 3 ? Color{ 158, 126, 74, 255 }
+                                              : kRoof[faction % 3];
+        const bool highlighted = static_cast<int>(bi) == m_highlightedBuilding &&
+                                 m_highlightTimer > 0.0f;
+        // Base in pietra e corpo intonacato.
+        localBox(origin, yaw, 0, 0.45f, 0, hw * 2 + 0.25f, 0.9f, hd * 2 + 0.25f, stoneDark);
+        localBox(origin, yaw, 0, 0.9f + wallH * 0.5f, 0, hw * 2, wallH, hd * 2,
+                 highlighted ? Color{ 255, 218, 102, 255 } : wallTint);
+        // Timber frame: montanti agli angoli, travi orizzontali, diagonali.
+        for (int sx = -1; sx <= 1; sx += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                localBox(origin, yaw, sx * (hw - 0.08f), 0.9f + wallH * 0.5f,
+                         sz * (hd - 0.08f), 0.24f, wallH, 0.24f, timber);
+        for (float ly : { 1.05f, 0.9f + wallH * 0.55f, 0.85f + wallH }) {
+            localBox(origin, yaw, 0, ly, hd + 0.03f, hw * 2, 0.22f, 0.1f, timber);
+            localBox(origin, yaw, 0, ly, -hd - 0.03f, hw * 2, 0.22f, 0.1f, timber);
+            localBox(origin, yaw, hw + 0.03f, ly, 0, 0.1f, 0.22f, hd * 2, timber);
+            localBox(origin, yaw, -hw - 0.03f, ly, 0, 0.1f, 0.22f, hd * 2, timber);
+        }
+        for (int sx = -1; sx <= 1; sx += 2) {
+            localBox(origin, yaw, sx * hw * 0.55f, 0.9f + wallH * 0.5f, hd + 0.03f,
+                     0.2f, wallH, 0.1f, timber);
+            localBox(origin, yaw, sx * hw * 0.55f, 0.9f + wallH * 0.5f, -hd - 0.03f,
+                     0.2f, wallH, 0.1f, timber);
+        }
+        // Tetto spiovente: due falde con gronda, colmo, timpani a gradoni.
+        const float roofBase = 0.9f + wallH;
+        const float roofH = tall ? 2.3f : 1.9f;
+        const float slopeLen = std::sqrt((hd + 0.55f) * (hd + 0.55f) + roofH * roofH);
+        const float pitch = std::atan2(roofH, hd + 0.55f) * RAD2DEG;
+        pitchBox(origin, yaw, 0, roofBase + roofH * 0.5f, (hd + 0.55f) * 0.5f,
+                 hw * 2 + 0.9f, 0.18f, slopeLen, pitch, roof);
+        pitchBox(origin, yaw, 0, roofBase + roofH * 0.5f, -(hd + 0.55f) * 0.5f,
+                 hw * 2 + 0.9f, 0.18f, slopeLen, -pitch, roof);
+        localBox(origin, yaw, 0, roofBase + roofH + 0.08f, 0,
+                 hw * 2 + 0.95f, 0.22f, 0.4f, timberDark);
+        for (int sx = -1; sx <= 1; sx += 2)
+            for (int step = 0; step < 4; ++step) {
+                const float f = static_cast<float>(step) / 4.0f;
+                localBox(origin, yaw, sx * (hw - 0.06f),
+                         roofBase + roofH * (f + 0.125f), 0,
+                         0.18f, roofH * 0.25f, hd * 2 * (1.0f - f) * 0.92f, wallTint);
+            }
+        // Porta sul fronte (+Z locale, dov'e' il doorStep) con cornice.
+        localBox(origin, yaw, b.doorStep.x, 1.25f, hd + 0.06f, 1.15f, 2.5f, 0.14f, timberDark);
+        localBox(origin, yaw, b.doorStep.x, 1.2f, hd + 0.12f, 0.92f, 2.3f, 0.1f,
+                 Color{ 96, 62, 34, 255 });
+        localBox(origin, yaw, b.doorStep.x + 0.32f, 1.2f, hd + 0.2f,
+                 0.12f, 0.12f, 0.08f, Color{ 40, 40, 44, 255 });
+        localBox(origin, yaw, b.doorStep.x, 0.12f, hd + 0.55f, 1.5f, 0.24f, 0.9f, stone);
+        // Finestre calde con crociera, fronte e fianchi.
+        auto window_ = [&](float lx, float ly, float lz, bool side) {
+            if (side) {
+                localBox(origin, yaw, lx, ly, lz, 0.1f, 0.95f, 0.75f, timberDark);
+                localBox(origin, yaw, lx * 1.01f, ly, lz, 0.12f, 0.78f, 0.58f, windowWarm);
+                localBox(origin, yaw, lx * 1.02f, ly, lz, 0.13f, 0.78f, 0.09f, timberDark);
+                localBox(origin, yaw, lx * 1.02f, ly, lz, 0.13f, 0.09f, 0.58f, timberDark);
+            } else {
+                localBox(origin, yaw, lx, ly, lz, 0.75f, 0.95f, 0.1f, timberDark);
+                localBox(origin, yaw, lx, ly, lz * 1.01f, 0.58f, 0.78f, 0.12f, windowWarm);
+                localBox(origin, yaw, lx, ly, lz * 1.02f, 0.09f, 0.78f, 0.13f, timberDark);
+                localBox(origin, yaw, lx, ly, lz * 1.02f, 0.58f, 0.09f, 0.13f, timberDark);
+            }
+        };
+        window_(-hw * 0.58f, 2.1f, hd + 0.04f, false);
+        window_(hw * 0.58f, 2.1f, hd + 0.04f, false);
+        if (tall) {
+            window_(-hw * 0.58f, 3.9f, hd + 0.04f, false);
+            window_(hw * 0.58f, 3.9f, hd + 0.04f, false);
+        }
+        window_(hw + 0.04f, 2.1f, 0.0f, true);
+        window_(-hw - 0.04f, 2.1f, 0.0f, true);
+        // Camino in pietra (grosso per la forgia).
+        const float chimX = (h & 1) ? hw * 0.55f : -hw * 0.55f;
+        const float chimS = b.kind == "forge" ? 0.95f : 0.62f;
+        localBox(origin, yaw, chimX, roofBase + roofH * 0.55f, -hd * 0.3f,
+                 chimS, roofH + 1.3f, chimS, stoneDark);
+        localBox(origin, yaw, chimX, roofBase + roofH + 0.75f, -hd * 0.3f,
+                 chimS + 0.25f, 0.22f, chimS + 0.25f, stone);
+        if (b.kind == "chapel") {
+            // Campanile con guglia sul retro.
+            localBox(origin, yaw, 0, roofBase + 1.6f, -hd - 0.5f,
+                     1.5f, 5.2f, 1.5f, stone);
+            pitchBox(origin, yaw, 0, roofBase + 4.9f, -hd - 0.5f,
+                     1.9f, 0.16f, 2.4f, 52.0f, roof);
+            pitchBox(origin, yaw, 0, roofBase + 4.9f, -hd - 0.5f,
+                     1.9f, 0.16f, 2.4f, -52.0f, roof);
+            window_(0.0f, roofBase + 2.6f, -hd + 0.28f, false);
+        }
+        if (b.kind == "inn" || b.kind == "hall")
+            banner(origin, yaw, hw + 0.5f, 2.6f, hd + 0.4f, faction, 0.9f);
+    }
 
-    for(const Instance& instance:m_instances){const float x=instance.center.x+instance.position.x; const float z=instance.center.z+instance.position.z; const Vector3 worldPosition{x,0.0f,z}; if(!IsChunkVisible(world,worldPosition,playerPosition)||world.IsWaterAt(x,z)) continue; const auto modelEntry=m_models.find(instance.asset); if(modelEntry==m_models.end()||!modelEntry->second||modelEntry->second->meshCount==0) continue; float ground=world.GetHeightAt(x,z); if(instance.buildingIndex>=0){ground=world.GetHeightAt(x,z);} const Color tint=instance.buildingIndex==m_highlightedBuilding&&m_highlightTimer>0.0f?Color{255,218,102,255}:instance.tint; DrawModelEx(*modelEntry->second,{x,ground+instance.position.y,z},{0.0f,1.0f,0.0f},instance.yawDegrees,{instance.scale,instance.scale,instance.scale},tint);}
+    // Mura perimetrali con porta a sud, torri d'angolo merlate e
+    // bandiere di fazione animate.
+    for (const VillagePlan& plan : m_plans) {
+        const float cx = plan.center.x, cz = plan.center.z;
+        const float dx = cx - playerPosition.x, dz = cz - playerPosition.z;
+        if (dx * dx + dz * dz > 110.0f * 110.0f) continue;
+        const float ground = world.GetHeightAt(cx, cz);
+        const Vector3 origin{ cx, ground, cz };
+        const float yaw = plan.yawDegrees;
+        const float half = 27.0f;
+        auto wallRun = [&](float lx, float lz, float w, float d) {
+            localBox(origin, yaw, lx, 1.6f, lz, w, 3.2f, d, stone);
+            localBox(origin, yaw, lx, 3.35f, lz,
+                     w == 1.0f ? 1.35f : w, 0.3f, d == 1.0f ? 1.35f : d, stoneDark);
+            // Merli ogni 2 m lungo la corsa.
+            const float len = w > d ? w : d;
+            for (float t = -len * 0.5f + 1.0f; t < len * 0.5f; t += 2.0f)
+                localBox(origin, yaw, w > d ? lx + t : lx, 3.85f,
+                         w > d ? lz : lz + t,
+                         w > d ? 0.9f : 1.35f, 0.7f, w > d ? 1.35f : 0.9f, stone);
+        };
+        wallRun(0, -half, half * 2, 1.0f);                    // nord
+        wallRun(-half, 0, 1.0f, half * 2);                    // ovest
+        wallRun(half, 0, 1.0f, half * 2);                     // est
+        wallRun(-(half + 4.5f) * 0.5f - 2.25f + 2.25f, half, half - 4.5f, 1.0f);
+        wallRun((half + 4.5f) * 0.5f + 2.25f - 2.25f, half, half - 4.5f, 1.0f);
+        // Torri d'angolo con merli e bandiera.
+        for (int sx = -1; sx <= 1; sx += 2)
+            for (int sz = -1; sz <= 1; sz += 2) {
+                localBox(origin, yaw, sx * half, 2.6f, sz * half,
+                         3.4f, 5.2f, 3.4f, stone);
+                localBox(origin, yaw, sx * half, 5.35f, sz * half,
+                         4.0f, 0.35f, 4.0f, stoneDark);
+                for (int mx = -1; mx <= 1; ++mx)
+                    for (int mz = -1; mz <= 1; ++mz) {
+                        if (mx == 0 && mz == 0) continue;
+                        localBox(origin, yaw, sx * half + mx * 1.55f, 5.9f,
+                                 sz * half + mz * 1.55f,
+                                 0.8f, 0.75f, 0.8f, stone);
+                    }
+                localBox(origin, yaw, sx * half, 3.6f, sz * (half + 1.72f),
+                         0.45f, 1.1f, 0.1f, Color{ 38, 30, 24, 255 });
+                banner(origin, yaw, sx * half, 7.0f, sz * half, plan.faction, 1.15f);
+            }
+        // Porta sud: due pilastri, arco e bandiere.
+        for (int sx = -1; sx <= 1; sx += 2) {
+            localBox(origin, yaw, sx * 4.5f, 2.5f, half, 1.6f, 5.0f, 1.8f, stone);
+            localBox(origin, yaw, sx * 4.5f, 5.15f, half, 2.0f, 0.35f, 2.2f, stoneDark);
+            banner(origin, yaw, sx * 4.5f, 6.4f, half, plan.faction, 1.0f);
+        }
+        localBox(origin, yaw, 0, 5.0f, half, 10.6f, 0.9f, 1.6f, stoneDark);
+        localBox(origin, yaw, 0, 4.35f, half, 7.6f, 0.5f, 1.2f, timber);
+    }
 
-    for(const VillageNpc& npc:m_npcs){if(!npc.insideHome&&IsChunkVisible(world,npc.position,playerPosition)){Vector3 position=npc.position; position.y=world.GetHeightAt(position.x,position.z)+0.04f; DrawResident(npc,position);}}
+    // Prop veri (barili, lanterne, pozzo...): mai case/parti vecchie,
+    // quelle le disegna il generatore medievale qui sopra.
+    for (const Instance& instance : m_instances) {
+        if (instance.buildingIndex >= 0) continue;
+        if (instance.asset.rfind("village/parts/", 0) == 0) continue;
+        if (instance.asset.rfind("village/variants/", 0) == 0) continue;
+        const float x = instance.center.x + instance.position.x;
+        const float z = instance.center.z + instance.position.z;
+        if (!IsChunkVisible(world, { x, 0, z }, playerPosition) ||
+            world.IsWaterAt(x, z)) continue;
+        const auto modelEntry = m_models.find(instance.asset);
+        if (modelEntry == m_models.end() || !modelEntry->second ||
+            modelEntry->second->meshCount == 0) continue;
+        const float ground = world.GetHeightAt(x, z);
+        DrawModelEx(*modelEntry->second,
+                    { x, ground + instance.position.y, z },
+                    { 0.0f, 1.0f, 0.0f }, instance.yawDegrees,
+                    { instance.scale, instance.scale, instance.scale },
+                    instance.tint);
+    }
 
+    for (const VillageNpc& npc : m_npcs) {
+        if (!npc.insideHome && IsChunkVisible(world, npc.position, playerPosition)) {
+            Vector3 position = npc.position;
+            position.y = world.GetHeightAt(position.x, position.z) + 0.04f;
+            DrawResident(npc, position);
+        }
+    }
 }
 
 void Village::RenderInterior(int buildingIndex, Vector3 cameraPosition, Vector3 playerPosition, Ray hoverRay) const {
@@ -898,4 +1247,41 @@ void Village::RenderInterior(int buildingIndex, Vector3 cameraPosition, Vector3 
 
     for(const auto& chest:m_chests){if(chest.buildingIndex!=buildingIndex) continue; Color chestColor=chest.looted?Color{100,80,60,255}:Color{180,120,40,255}; drawInteriorCube({chest.position.x,chest.position.y+0.3f,chest.position.z},0.8f,0.6f,0.6f,chestColor); drawInteriorCube({chest.position.x,chest.position.y+0.3f,chest.position.z+0.31f},0.2f,0.2f,0.05f,GOLD);}
 
+}
+// Lanterne vere dei villaggi: istanze lantern_post gia' piazzate dal
+// seed. La testa della lanterna nel modello sta a ~1.95 m con un
+// braccio laterale: la luce va li', non alla base del palo.
+std::vector<Vector3> Village::LanternPositions(const World& world, Vector3 near,
+                                               float maxDistance) const {
+    std::vector<Vector3> out;
+    for (const Instance& instance : m_instances) {
+        if (instance.asset != "village/props/lantern_post.glb") continue;
+        const float x = instance.center.x + instance.position.x;
+        const float z = instance.center.z + instance.position.z;
+        const float dx = x - near.x, dz = z - near.z;
+        if (dx * dx + dz * dz > maxDistance * maxDistance) continue;
+        const float yaw = instance.yawDegrees * 3.14159265f / 180.0f;
+        const float arm = 0.36f * instance.scale;
+        out.push_back({ x + std::cos(yaw) * arm,
+                        world.GetHeightAt(x, z) + 1.95f * instance.scale,
+                        z - std::sin(yaw) * arm });
+    }
+    return out;
+}
+
+// Luci interne vere: bocca della forgia e candele della cappella,
+// stesse coordinate usate da RenderInterior.
+std::vector<Vector3> Village::InteriorLightPositions(int buildingIndex) const {
+    const std::string kind = BuildingKind(buildingIndex);
+    if (kind == "forge") return { { -3.0f, 1.35f, -2.0f } };
+    if (kind == "chapel") return { { -1.0f, 1.15f, -2.7f }, { 1.0f, 1.15f, -2.7f } };
+    return {};
+}
+
+void Village::SetVillageFaction(Vector3 center, int faction) {
+    for (VillagePlan& plan : m_plans) {
+        if (std::fabs(plan.center.x - center.x) < 0.5f &&
+            std::fabs(plan.center.z - center.z) < 0.5f)
+            plan.faction = faction < 0 ? 0 : (faction > 2 ? 2 : faction);
+    }
 }

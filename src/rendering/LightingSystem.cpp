@@ -141,13 +141,24 @@ void LightingSystem::Initialize() {
         m_locResolution = GetShaderLocation(m_lightingShader, "resolution");
         m_locGrade = GetShaderLocation(m_lightingShader, "gradeStrength");
         m_locVolumetric = GetShaderLocation(m_lightingShader, "volumetricStrength");
-        if (!m_settingsLoaded) { // graphics.cfg: quality particles volumetric grade
+        if (!m_postLoaded) {
+            m_postShader = LoadShader(nullptr, "assets/shaders/post.fs");
+            m_postLoaded = m_postShader.id != 0;
+            if (m_postLoaded) {
+                m_locPostRes = GetShaderLocation(m_postShader, "resolution");
+                m_locPostVel = GetShaderLocation(m_postShader, "velocity");
+                m_locPostBlur = GetShaderLocation(m_postShader, "blurStrength");
+                m_locPostBloom = GetShaderLocation(m_postShader, "bloomStrength");
+                m_locPostFxaa = GetShaderLocation(m_postShader, "fxaaOn");
+            }
+        }
+        if (!m_settingsLoaded) { // graphics.cfg: quality volumetric grade
             m_settingsLoaded = true;
             if (FILE* f = fopen("graphics.cfg", "r")) {
-                int q = m_quality, part = 1; float vol = m_volumetric, gr = m_grade;
-                if (fscanf(f, "%d %d %f %f", &q, &part, &vol, &gr) >= 1) {
+                int q = m_quality; float vol = m_volumetric, gr = m_grade;
+                if (fscanf(f, "%d %f %f", &q, &vol, &gr) >= 1) {
                     m_quality = q < 0 ? 0 : (q > 2 ? 2 : q);
-                    m_particles = part != 0; m_volumetric = vol; m_grade = gr;
+                    m_volumetric = vol; m_grade = gr;
                 }
                 fclose(f);
             }
@@ -160,6 +171,60 @@ void LightingSystem::Unload() {
         UnloadShader(m_lightingShader);
         m_shaderLoaded = false;
     }
+    if (m_postLoaded) { UnloadShader(m_postShader); m_postLoaded = false; }
+    if (m_sceneRT.id != 0) { UnloadRenderTexture(m_sceneRT); m_sceneRT = {}; }
+    m_postActive = false;
+}
+
+bool LightingSystem::BeginPost(Color clearColor, Vector3 cameraTarget) {
+    m_postActive = false;
+    if (m_quality == 0 || !m_postLoaded) { m_hasPrevCam = false; return false; }
+    const int w = GetScreenWidth(), h = GetScreenHeight();
+    if (w <= 0 || h <= 0) return false;
+    if (m_sceneRT.id == 0 || m_sceneRT.texture.width != w ||
+        m_sceneRT.texture.height != h) {
+        if (m_sceneRT.id != 0) UnloadRenderTexture(m_sceneRT);
+        m_sceneRT = LoadRenderTexture(w, h);
+        SetTextureFilter(m_sceneRT.texture, TEXTURE_FILTER_BILINEAR);
+    }
+    // Velocita' camera in UV per il motion blur (target che si sposta).
+    Vector2 vel{ 0.0f, 0.0f };
+    if (m_hasPrevCam) {
+        const float dx = cameraTarget.x - m_prevCamTarget.x;
+        const float dz = cameraTarget.z - m_prevCamTarget.z;
+        vel = { (dx - dz) * 0.006f, (dx + dz) * 0.003f };
+        const float len = std::sqrt(vel.x * vel.x + vel.y * vel.y);
+        if (len > 0.03f) { vel.x *= 0.03f / len; vel.y *= 0.03f / len; }
+    }
+    m_prevCamTarget = cameraTarget; m_hasPrevCam = true;
+    const float res[2] = { static_cast<float>(w), static_cast<float>(h) };
+    const float blur = m_quality >= 1 ? 1.0f : 0.0f;
+    const float bloom = m_quality >= 2 ? 0.55f : 0.35f;
+    const int fxaa = m_quality >= 2 ? 1 : 0;
+    if (m_locPostRes >= 0) SetShaderValue(m_postShader, m_locPostRes, res, SHADER_UNIFORM_VEC2);
+    if (m_locPostVel >= 0) SetShaderValue(m_postShader, m_locPostVel, &vel, SHADER_UNIFORM_VEC2);
+    if (m_locPostBlur >= 0) SetShaderValue(m_postShader, m_locPostBlur, &blur, SHADER_UNIFORM_FLOAT);
+    if (m_locPostBloom >= 0) SetShaderValue(m_postShader, m_locPostBloom, &bloom, SHADER_UNIFORM_FLOAT);
+    if (m_locPostFxaa >= 0) SetShaderValue(m_postShader, m_locPostFxaa, &fxaa, SHADER_UNIFORM_INT);
+    BeginTextureMode(m_sceneRT);
+    ClearBackground(clearColor);
+    m_postActive = true;
+    return true;
+}
+
+void LightingSystem::EndPost() {
+    if (!m_postActive) return;
+    EndTextureMode();
+    m_postActive = false;
+    const float w = static_cast<float>(GetScreenWidth());
+    const float h = static_cast<float>(GetScreenHeight());
+    BeginShaderMode(m_postShader);
+    // RenderTexture raylib: Y capovolta, sorgente con altezza negativa.
+    DrawTexturePro(m_sceneRT.texture,
+                   { 0.0f, 0.0f, static_cast<float>(m_sceneRT.texture.width),
+                     -static_cast<float>(m_sceneRT.texture.height) },
+                   { 0.0f, 0.0f, w, h }, { 0.0f, 0.0f }, 0.0f, WHITE);
+    EndShaderMode();
 }
 
 void LightingSystem::UpdateTimeOfDay(float deltaTime) {
@@ -178,8 +243,41 @@ void LightingSystem::ClearLights() {
     m_lights.clear();
 }
 
-void LightingSystem::AddPointLight(Vector3 pos, Color color, float radius) {
-    m_lights.push_back({pos, color, radius});   // niente limite qui
+void LightingSystem::RegisterLight(const DynamicLight& light) {
+    m_lights.push_back(light);   // il limite 8 lo applica BeginLightingMode
+}
+
+void LightingSystem::RegisterTorch(Vector3 pos, float radius, float intensity) {
+    RegisterLight({ pos, Color{ 255, 166, 72, 255 }, radius, intensity, 1.0f, true });
+}
+
+void LightingSystem::RegisterLantern(Vector3 pos, float radius, float intensity) {
+    // Lanterna: luce piu' stabile e gialla della torcia, fiamma piccola.
+    RegisterLight({ pos, Color{ 255, 196, 110, 255 }, radius, intensity, 0.35f, true });
+}
+
+float LightingSystem::Darkness() const {
+    // Dal ciclo giorno/notte e dal sole rubato: di giorno col
+    // crepuscolo eterno resta comunque un po' di buio (0.35).
+    const float t = m_timeOfDay;
+    float night = 1.0f - SmoothStep(0.18f, 0.32f, t) + SmoothStep(0.68f, 0.84f, t);
+    night = fminf(fmaxf(night, 0.0f), 1.0f);
+    const float dusk = (1.0f - m_sunReturn) * 0.35f *
+                       SmoothStep(0.27f, 0.40f, t) * (1.0f - SmoothStep(0.60f, 0.73f, t));
+    return fminf(fmaxf(night + dusk, 0.0f), 1.0f);
+}
+
+// Flicker torcia: rumore temporale per-luce (seed dalla posizione,
+// cosi' ogni torcia sfarfalla per conto suo), somma di seni a
+// frequenze non multiple = mai un battito regolare.
+static float TorchFlicker(Vector3 pos, float amount) {
+    if (amount <= 0.0f) return 1.0f;
+    const float t = (float)GetTime();
+    const float seed = pos.x * 12.9898f + pos.y * 3.7f + pos.z * 78.233f;
+    const float n = 0.55f * sinf(t * 9.1f + seed)
+                  + 0.30f * sinf(t * 23.7f + seed * 1.7f)
+                  + 0.15f * sinf(t * 41.3f + seed * 2.9f);
+    return 1.0f + amount * 0.16f * n;
 }
 
 
@@ -192,30 +290,45 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     Vector3 sunColor = sun.color;
     float shadowStrength = sun.shadowStrength;
 
+    // Buio di scena (dungeon/interni): ambiente e sole calano, cosi'
+    // le luci dinamiche delle torce diventano la luce vera.
+    const float sceneMul = 1.0f - m_sceneDarkness;
+    float ambI = a.ambI * (0.18f + 0.82f * sceneMul);
+    Vector3 sunCol = Vector3Scale(sunColor, sceneMul);
     SetShaderValue(m_lightingShader, m_locAmbientColor, &a.amb, SHADER_UNIFORM_VEC3);
-    SetShaderValue(m_lightingShader, m_locAmbientIntensity, &a.ambI, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(m_lightingShader, m_locAmbientIntensity, &ambI, SHADER_UNIFORM_FLOAT);
     SetShaderValue(m_lightingShader, m_locSunDirection, &sunDir, SHADER_UNIFORM_VEC3);
-    SetShaderValue(m_lightingShader, m_locSunColor, &sunColor, SHADER_UNIFORM_VEC3);
+    SetShaderValue(m_lightingShader, m_locSunColor, &sunCol, SHADER_UNIFORM_VEC3);
     SetShaderValue(m_lightingShader, m_locShadowStrength, &shadowStrength, SHADER_UNIFORM_FLOAT);
 
-    // Max 8 luci nello shader: tieni le pi� vicine
-    std::sort(m_lights.begin(), m_lights.end(), [&](const PointLight& l, const PointLight& r) {
-        auto d2 = [&](const PointLight& p) {
-            const float dx = p.position.x - cameraPos.x, dy = p.position.y - cameraPos.y, dz = p.position.z - cameraPos.z;
-            return dx * dx + dy * dy + dz * dz;
-        };
-        return d2(l) < d2(r);
-    });
-    if (m_lights.size() > 8) m_lights.resize(8);
-
-    int lightsCount = static_cast<int>(m_lights.size());
+    // Max 8 luci nello shader (4 in qualita' bassa): tieni le piu'
+    // vicine alla camera. Il resto del registro resta per le fiamme.
+    const std::size_t maxLights = m_quality == 0 ? 4u : 8u;
+    std::stable_sort(m_lights.begin(), m_lights.end(),
+        [&](const DynamicLight& l, const DynamicLight& r) {
+            auto d2 = [&](const DynamicLight& p) {
+                const float dx = p.position.x - cameraPos.x,
+                            dy = p.position.y - cameraPos.y,
+                            dz = p.position.z - cameraPos.z;
+                return dx * dx + dy * dy + dz * dz;
+            };
+            return d2(l) < d2(r);
+        });
+    const int lightsCount = static_cast<int>(
+        std::min(m_lights.size(), maxLights));
     SetShaderValue(m_lightingShader, m_locLightsCount, &lightsCount, SHADER_UNIFORM_INT);
     if (lightsCount > 0) {
         float positions[8 * 3], colors[8 * 3], radii[8];
         for (int i = 0; i < lightsCount; ++i) {
-            positions[i*3+0] = m_lights[i].position.x; positions[i*3+1] = m_lights[i].position.y; positions[i*3+2] = m_lights[i].position.z;
-            colors[i*3+0] = m_lights[i].color.r / 255.0f; colors[i*3+1] = m_lights[i].color.g / 255.0f; colors[i*3+2] = m_lights[i].color.b / 255.0f;
-            radii[i] = m_lights[i].radius;
+            const DynamicLight& l = m_lights[static_cast<std::size_t>(i)];
+            // Intensita' e flicker viaggiano nel colore (float > 1 ok).
+            const float k = l.intensity *
+                (m_quality == 0 ? 1.0f : TorchFlicker(l.position, l.flicker));
+            positions[i*3+0] = l.position.x; positions[i*3+1] = l.position.y; positions[i*3+2] = l.position.z;
+            colors[i*3+0] = l.color.r / 255.0f * k;
+            colors[i*3+1] = l.color.g / 255.0f * k;
+            colors[i*3+2] = l.color.b / 255.0f * k;
+            radii[i] = l.radius;
         }
         SetShaderValueV(m_lightingShader, m_locLightPositions, positions, SHADER_UNIFORM_VEC3, lightsCount);
         SetShaderValueV(m_lightingShader, m_locLightColors, colors, SHADER_UNIFORM_VEC3, lightsCount);
@@ -247,7 +360,6 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     m_shadowsThisFrame = false;
 
     if (IsKeyPressed(KEY_F9)) m_quality = (m_quality + 1) % 3;
-    if (IsKeyPressed(KEY_F10)) m_particles = !m_particles;
     float tNow = (float)GetTime();
     Vector2 res{ (float)GetScreenWidth(), (float)GetScreenHeight() };
     float vol = m_quality == 0 ? 0.0f : m_volumetric;
@@ -257,14 +369,6 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     if (m_locGrade >= 0) SetShaderValue(m_lightingShader, m_locGrade, &m_grade, SHADER_UNIFORM_FLOAT);
     if (m_locVolumetric >= 0) SetShaderValue(m_lightingShader, m_locVolumetric, &vol, SHADER_UNIFORM_FLOAT);
     BeginShaderMode(m_lightingShader);
-}
-
-void LightingSystem::AddTorch(Vector3 pos, float radius, float strength) {
-    const float t = (float)GetTime();
-    const float seed = pos.x * 12.9898f + pos.z * 78.233f;   // ogni torcia sfarfalla in modo diverso
-    const float flicker = 1.0f + 0.07f * sinf(t * 9.0f + seed) + 0.04f * sinf(t * 23.0f + seed * 1.7f);
-    Color c = { (unsigned char)(255 * strength), (unsigned char)(165 * strength), (unsigned char)(70 * strength), 255 };
-    AddPointLight(pos, c, radius * flicker);
 }
 
 void LightingSystem::EndLightingMode() {
@@ -359,45 +463,56 @@ void LightingSystem::DrawSkyGradient(Camera3D camera) {
     }
 }
 
-// Particelle ambiente: polvere dorata di giorno/crepuscolo, lucciole
-// di notte. Quad billboard in un unico batch rlgl, posizioni da hash
-// deterministico intorno al player, deriva lenta col tempo.
-void LightingSystem::DrawParticles(Camera3D camera, Vector3 focus) {
-    if (!m_particles || m_quality == 0) return;
-    const int count = m_quality >= 2 ? 320 : 160;
-    const float t = (float)GetTime();
+// Fiamme emissive delle luci registrate con flame=true: billboard
+// a tre strati (alone arancio, corpo, cuore giallo) che respirano
+// con lo stesso flicker della luce. Niente particelle. Disegnate
+// dopo EndLightingMode, additivo, senza scrivere profondita'.
+void LightingSystem::DrawFlames(Camera3D camera) {
+    if (m_quality == 0) return;
     Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
     Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, camera.up));
     Vector3 up = Vector3CrossProduct(right, fwd);
-    float night = 1.0f - SmoothStep(0.18f, 0.30f, m_timeOfDay) + SmoothStep(0.72f, 0.84f, m_timeOfDay);
+    const float t = (float)GetTime();
+    BeginBlendMode(BLEND_ADDITIVE);
     rlDisableDepthMask();
     rlBegin(RL_QUADS);
-    for (int i = 0; i < count; ++i) {
-        unsigned int hsh = (unsigned int)i * 2246822519u;
-        auto rnd = [&](int shift){ return ((hsh >> shift) & 1023) / 1023.0f; };
-        float ang = rnd(0) * 6.2831f + t * 0.02f;
-        float rad = 2.0f + rnd(10) * 26.0f;
-        Vector3 p{ focus.x + cosf(ang) * rad + sinf(t * 0.5f + i) * 0.6f,
-                   focus.y + 0.3f + rnd(20) * 4.5f + sinf(t * 0.8f + i * 1.7f) * 0.35f,
-                   focus.z + sinf(ang) * rad + cosf(t * 0.4f + i) * 0.6f };
-        float pulse = night > 0.4f ? (0.35f + 0.65f * powf(0.5f + 0.5f * sinf(t * 2.2f + i * 2.3f), 3.0f)) : 0.55f;
-        unsigned char alpha = (unsigned char)(150 * pulse);
-        if (night > 0.4f) rlColor4ub(190, 255, 150, alpha);       // lucciole
-        else rlColor4ub(255, 214, 160, (unsigned char)(alpha * 0.7f)); // polvere dorata
-        float s = night > 0.4f ? 0.045f : 0.03f;
-        Vector3 a = Vector3Subtract(Vector3Subtract(p, Vector3Scale(right, s)), Vector3Scale(up, s));
-        Vector3 b = Vector3Subtract(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
-        Vector3 cc = Vector3Add(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
-        Vector3 d = Vector3Subtract(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
-        // ordine quad: a-b-c-d attorno al centro
-        Vector3 q1 = a, q2 = b, q3 = cc;
-        Vector3 q4 = Vector3Add(Vector3Subtract(p, Vector3Scale(right, s)), Vector3Scale(up, s));
-        (void)d;
-        rlVertex3f(q1.x, q1.y, q1.z); rlVertex3f(q2.x, q2.y, q2.z);
-        rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q4.x, q4.y, q4.z);
+    for (const DynamicLight& l : m_lights) {
+        if (!l.flame) continue;
+        const float dx = l.position.x - camera.position.x;
+        const float dy = l.position.y - camera.position.y;
+        const float dz = l.position.z - camera.position.z;
+        if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f) continue;
+        const float fl = TorchFlicker(l.position, l.flicker);
+        const float seed = l.position.x * 12.9898f + l.position.z * 78.233f;
+        const float sway = sinf(t * 6.3f + seed) * 0.018f;
+        // Strati: alone largo e tenue, corpo, cuore piccolo e chiaro.
+        struct Layer { float w, h, lift; unsigned char r, g, b, a; };
+        const Layer layers[3] = {
+            { 0.30f, 0.52f, 0.10f, 255, 110, 30, 46 },
+            { 0.19f, 0.42f, 0.08f, 255, 160, 55, 110 },
+            { 0.10f, 0.28f, 0.05f, 255, 225, 150, 190 },
+        };
+        for (const Layer& lay : layers) {
+            const float w = lay.w * (2.0f - fl) * 0.5f + lay.w * 0.5f;
+            const float h = lay.h * fl;
+            Vector3 base = Vector3Add(l.position,
+                Vector3Add(Vector3Scale(up, lay.lift),
+                           Vector3Scale(right, sway)));
+            Vector3 tip = Vector3Add(base, Vector3Scale(up, h));
+            tip = Vector3Add(tip, Vector3Scale(right, sway * 2.2f));
+            Vector3 q1 = Vector3Subtract(base, Vector3Scale(right, w));
+            Vector3 q2 = Vector3Add(base, Vector3Scale(right, w));
+            // Punta stretta: la fiamma si chiude in alto.
+            Vector3 q3 = Vector3Add(tip, Vector3Scale(right, w * 0.18f));
+            Vector3 q4 = Vector3Subtract(tip, Vector3Scale(right, w * 0.18f));
+            rlColor4ub(lay.r, lay.g, lay.b, lay.a);
+            rlVertex3f(q1.x, q1.y, q1.z); rlVertex3f(q2.x, q2.y, q2.z);
+            rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q4.x, q4.y, q4.z);
+        }
     }
     rlEnd();
     rlEnableDepthMask();
+    EndBlendMode();
 }
 
 } // namespace core

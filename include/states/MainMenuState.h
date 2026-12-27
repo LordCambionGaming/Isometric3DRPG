@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include "states/GameState.h"
 
 class MainMenuState : public GameState {
@@ -12,4 +13,5 @@ public:
 private:
     int m_selectedOption;
     int m_lastClickedOption = -1; // Minecraft-style: first click selects, second click activates
+    std::string m_menuSubtitle; // stessa stringa per Draw e OptionAt
 };

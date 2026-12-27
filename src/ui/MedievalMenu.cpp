@@ -168,11 +168,10 @@ void Draw(const char* title, const char* subtitle, const std::vector<MenuItem>& 
     DrawLineEx({ panel.x + 30.0f, dividerY },
                { panel.x + panel.width - 30.0f, dividerY }, 1.0f, Fade(theme::kGoldDim, 0.8f));
 
-    const float rowHeight = RowHeight(count);
-    const float startRowY = dividerY + 12.0f;
-
+    (void)dividerY;
     for (int index = 0; index < count; ++index) {
-        const Rectangle row = { panel.x + 28.0f, startRowY + index * rowHeight, panel.width - 56.0f, rowHeight };
+        // Stesso Rectangle per disegno e click: hitbox = disegno.
+        const Rectangle row = OptionBounds(index, count, subtitle);
         const bool active = index == selected;
         if (active) {
             DrawRectangleRec(row, Color{ 100, 66, 25, 65 });
@@ -185,7 +184,7 @@ void Draw(const char* title, const char* subtitle, const std::vector<MenuItem>& 
                    active ? theme::kGoldBright : theme::kBone);
 
         if (items[index].sliderValue >= 0.0f) {
-            const Rectangle slider = { row.x + row.width - 180.0f, row.y + row.height * 0.5f - 2.0f, 100.0f, 4.0f };
+            const Rectangle slider = SliderBounds(index, count, subtitle);
             DrawRectangleRec(slider, Color{ 55, 48, 38, 255 });
             DrawRectangleRec({ slider.x, slider.y, slider.width * items[index].sliderValue, slider.height },
                              theme::kGold);
@@ -195,18 +194,16 @@ void Draw(const char* title, const char* subtitle, const std::vector<MenuItem>& 
                        { slider.x + slider.width + 14.0f, textY + 2.0f },
                        24.0f, 1.0f, active ? theme::kGold : theme::kGoldDim);
         } else if (items[index].hasStepper) {
+            const Rectangle leftArrow = StepperLeftArrowBounds(index, count, subtitle);
+            const Rectangle rightArrow = StepperRightArrowBounds(index, count, subtitle);
             const Vector2 detailSize = MeasureTextEx(font, items[index].detail.c_str(), 24.0f, 1.0f);
-            const float stepperWidth = std::max(200.0f, detailSize.x + 70.0f);
-            const float stepperRight = row.x + row.width - 16.0f;
-            const float stepperLeft = stepperRight - stepperWidth;
-            const float arrowsY = textY + 1.0f;
-
-            DrawTextEx(font, "<", { stepperLeft, arrowsY }, 26.0f, 1.0f,
+            DrawTextEx(font, "<", { leftArrow.x + 12.0f, textY }, 26.0f, 1.0f,
                        active ? theme::kGoldBright : theme::kGoldDim);
             DrawTextEx(font, items[index].detail.c_str(),
-                       { stepperLeft + (stepperWidth - detailSize.x) * 0.5f, textY + 2.0f },
-                       24.0f, 1.0f, active ? theme::kGold : theme::kGoldDim);
-            DrawTextEx(font, ">", { stepperRight - 16.0f, arrowsY }, 26.0f, 1.0f,
+                       { (leftArrow.x + leftArrow.width + rightArrow.x - detailSize.x) * 0.5f,
+                         textY + 2.0f }, 24.0f, 1.0f,
+                       active ? theme::kGold : theme::kGoldDim);
+            DrawTextEx(font, ">", { rightArrow.x + 12.0f, textY }, 26.0f, 1.0f,
                        active ? theme::kGoldBright : theme::kGoldDim);
         } else if (!items[index].detail.empty()) {
             const Vector2 detailSize = MeasureTextEx(font, items[index].detail.c_str(), 24.0f, 1.0f);

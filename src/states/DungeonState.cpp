@@ -2118,7 +2118,7 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
         } else {
             Box(game, p.x, 0.6f, p.z, 0.8f, 1.2f, 0.8f, pal.wallDark);
         }
-        // Torce spente: la fiamma arrivera' col sistema di luci animate.
+        // Fiamma e luce: le disegna il sistema luci (DrawFlames).
     }
 
     // Trappola del piano rivelata: piastra con spuntoni. Scattata: rotta.
@@ -2158,6 +2158,17 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
     }};
     for (const Decor& d : kDecor)
         if (d.floor == floor) DrawKit(d.kind, { d.x, d.y, d.z }, d.yaw);
+}
+
+std::vector<Vector3> DungeonState::CurrentTorchPositions() {
+    std::vector<Vector3> out;
+    const int floor = std::clamp(g_currentFloor, 0, kFloors - 1);
+    for (const Prop& p : kProps) {
+        if (p.floor != floor || p.kind != PropKind::Torch) continue;
+        // Fiamma del modello torch.glb: testa a ~1.7 m scalata 1.1.
+        out.push_back({ p.x, 1.85f, p.z });
+    }
+    return out;
 }
 
 void DungeonState::RenderEnemies(const Camera3D& camera) {

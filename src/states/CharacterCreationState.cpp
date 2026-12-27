@@ -635,6 +635,39 @@ void CharacterCreationState::HandleInput() {
             }
         }
 
+        // Click sulle righe: stessi rettangoli dell'highlight disegnato.
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !m_editingName && !m_editingSeed) {
+            const float sw2 = static_cast<float>(GetScreenWidth());
+            const float sh2 = static_cast<float>(GetScreenHeight());
+            const float pH = std::clamp(sh2 * 0.90f, 600.0f, 760.0f);
+            const float pY = (sh2 - pH) / 2.0f;
+            const bool split = sw2 >= 1050.0f;
+            const float pW = split ? std::clamp(sw2 * 0.52f, 520.0f, 680.0f)
+                                   : std::clamp(sw2 * 0.58f, 580.0f, 760.0f);
+            const float pX = split ? 44.0f : (sw2 - pW) / 2.0f;
+            const Vector2 mouse = GetMousePosition();
+            for (int r = 0; r <= kRowAppNext; ++r) {
+                const float ry = (r == kRowAppNext)
+                    ? pY + 408.0f : pY + 104.0f + r * 46.0f;
+                const Rectangle rect = { pX + 22.0f, ry - 4.0f, pW - 44.0f, 34.0f };
+                if (!CheckCollisionPointRec(mouse, rect)) continue;
+                const bool wasSelected = (m_row == r);
+                m_row = r;
+                if (r == kRowAppNext) {
+                    m_page = kPageAbilities;
+                    m_row = (m_method == Method::Roll && RollRowActive()) ? kRowRoll : kRowMethod;
+                } else if (wasSelected && mouse.x > pX + 200.0f) {
+                    const int cdir = mouse.x > pX + pW * 0.72f ? 1 : -1;
+                    if (r == kRowAppGender) CycleGender(cdir);
+                    else if (r == kRowAppHairStyle) CycleHairStyle(cdir);
+                    else if (r == kRowAppSkinColor) CycleSkinColor(cdir);
+                    else if (r == kRowAppHairColor) CycleHairColor(cdir);
+                    else if (r == kRowAppName) m_editingName = true;
+                    else if (r == kRowAppSeed) m_editingSeed = true;
+                }
+                break;
+            }
+        }
         if (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm)) {
             if (m_row == kRowAppName) {
                 m_editingName = true;
@@ -648,7 +681,45 @@ void CharacterCreationState::HandleInput() {
         return;
     }
 
-    // Pagina 1: Statistiche
+    // Pagina 1: Statistiche. Click righe, stessa geometria del disegno.
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        const float sw2 = static_cast<float>(GetScreenWidth());
+        const float sh2 = static_cast<float>(GetScreenHeight());
+        const float pH = std::clamp(sh2 * 0.90f, 600.0f, 760.0f);
+        const float pY = (sh2 - pH) / 2.0f;
+        const bool split = sw2 >= 1050.0f;
+        const float pW = split ? std::clamp(sw2 * 0.52f, 520.0f, 680.0f)
+                               : std::clamp(sw2 * 0.58f, 580.0f, 760.0f);
+        const float pX = split ? 44.0f : (sw2 - pW) / 2.0f;
+        const Vector2 mouse = GetMousePosition();
+        struct RowY { int row; float y; };
+        RowY rows[] = { { kRowMethod, 116.0f }, { kRowClass, 150.0f },
+                        { kRowRoll, 250.0f }, { kRowConfirm, 526.0f },
+                        { kRowPrevPage, 560.0f } };
+        auto hitRow = [&](int row, float ry) {
+            const Rectangle rect = { pX + 22.0f, pY + ry - 4.0f, pW - 44.0f, 34.0f };
+            if (!CheckCollisionPointRec(mouse, rect)) return false;
+            const bool wasSelected = (m_row == row);
+            m_row = row;
+            if (row == kRowRoll && RollRowActive()) StartBoardRoll();
+            else if (row == kRowPrevPage) { m_page = kPageAppearance; m_row = kRowAppNext; }
+            else if (row == kRowConfirm && AllAssigned()) {
+                const core::Character character = Build();
+                if (m_game) m_game->StartNewGameLoading(character, m_seedText);
+            } else if (wasSelected && mouse.x > pX + 180.0f) {
+                const int cdir = mouse.x > pX + pW * 0.72f ? 1 : -1;
+                if (row == kRowClass) CycleClass(cdir);
+                else if (row >= kRowFirstAbility && row < kRowConfirm)
+                    CycleAssignment(row - kRowFirstAbility, cdir);
+            }
+            return true;
+        };
+        bool done = false;
+        for (const RowY& r : rows) if (hitRow(r.row, r.y)) { done = true; break; }
+        if (!done)
+            for (int a = 0; a < core::kAbilityCount; ++a)
+                if (hitRow(kRowFirstAbility + a, 288.0f + a * 34.0f)) break;
+    }
     if (IsKeyPressed(KEY_A)) AutoRollRemaining();
 
     const int dir = (core::KeyBindings::Pressed(core::KeyBindings::Action::Right) ? 1 : 0) -

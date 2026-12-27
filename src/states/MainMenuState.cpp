@@ -32,14 +32,15 @@ void MainMenuState::Render() {
         { lang::Get("menu.settings"), "" },
         { lang::Get("menu.quit"), "" }
     };
-    ui::menu::Draw(lang::Get("menu.title").c_str(), lang::Get("menu.subtitle").c_str(),
+    m_menuSubtitle = lang::Get("menu.subtitle");
+    ui::menu::Draw(lang::Get("menu.title").c_str(), m_menuSubtitle.c_str(),
                    items, m_selectedOption, true);
 }
 
 void MainMenuState::HandleInput() {
     // Minecraft-style: first click selects (highlights), second click on same option activates.
     const int clickedOption = IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
-        ? ui::menu::OptionAt(GetMousePosition(), 5) : -1;
+        ? ui::menu::OptionAt(GetMousePosition(), 5, m_menuSubtitle.c_str()) : -1;
 
     if (clickedOption >= 0) {
         if (clickedOption == m_lastClickedOption) {

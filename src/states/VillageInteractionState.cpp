@@ -267,8 +267,9 @@ void VillageInteractionState::Render() {
         }
     }
 
+    m_menuSubtitle = subtitle;
     ui::menu::Draw(m_npc.name.empty() ? lang::Get(m_npc.id).c_str() : m_npc.name.c_str(),
-                   subtitle.c_str(), items, m_selected);
+                   m_menuSubtitle.c_str(), items, m_selected);
 }
 
 void VillageInteractionState::HandleInput() {
@@ -278,7 +279,7 @@ void VillageInteractionState::HandleInput() {
 
     // Minecraft-style: first click selects (highlights), second click on same option activates.
     const int clickedOption = IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
-        ? ui::menu::OptionAt(GetMousePosition(), count) : -1;
+        ? ui::menu::OptionAt(GetMousePosition(), count, m_menuSubtitle.c_str()) : -1;
 
     if (clickedOption >= 0) {
         if (clickedOption == m_lastClicked) {

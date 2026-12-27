@@ -36,13 +36,14 @@ void PauseState::Render() {
     const std::string seedText = m_game ? m_game->GetWorldSeedText() : std::string{};
     const std::string subtitle = lang::Get("pause.subtitle") + "  |  " +
         lang::Get("character.world_seed") + ": " + seedText;
-    ui::menu::Draw(lang::Get("pause.title").c_str(), subtitle.c_str(), items, m_selectedOption);
+    m_menuSubtitle = subtitle;
+    ui::menu::Draw(lang::Get("pause.title").c_str(), m_menuSubtitle.c_str(), items, m_selectedOption);
 }
 
 void PauseState::HandleInput() {
     // Minecraft-style: first click selects (highlights), second click on same option activates.
     const int clickedOption = IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
-        ? ui::menu::OptionAt(GetMousePosition(), 5) : -1;
+        ? ui::menu::OptionAt(GetMousePosition(), 5, m_menuSubtitle.c_str()) : -1;
 
     bool shouldActivate = false;
     if (clickedOption >= 0) {
