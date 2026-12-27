@@ -27,6 +27,7 @@ uniform vec3  lightColors[MAX_LIGHTS];
 uniform float lightRadii[MAX_LIGHTS];
 
 uniform vec3  fogColor;
+uniform vec3  skyColor;   // stesso cielo di DrawSkyGradient
 uniform float fogDensity;
 uniform float fogStart;
 uniform float fogEnd;
@@ -101,6 +102,16 @@ void main()
 
     vec3 albedo = toLinear((texel * colDiffuse * fragColor).rgb);
 
+    // Acqua: superficie piatta blu con alpha di vertice < 1 (il pelo
+    // dei chunk). Riconosciuta PRIMA del dettaglio procedurale, che
+    // sull'acqua creava l'effetto strano (macchie di rumore, normali
+    // fbm, rim e SSS): per lei vale solo il ramo pulito piu' sotto,
+    // riflesso del cielo + onde leggere.
+    float waterAlpha = texel.a * colDiffuse.a * fragColor.a;
+    float water = smoothstep(0.08, 0.25, albedo.b - albedo.r)
+                * smoothstep(0.75, 0.95, normalize(fragNormal).y)
+                * (1.0 - smoothstep(0.93, 0.99, waterAlpha));
+
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(fragCamPos - fragPosition);
     if (!gl_FrontFacing) N = -N;
@@ -113,20 +124,20 @@ void main()
         // + roughness map + AO da cavita' del rumore.
         float n1 = fbm(fragPosition * 2.6);
         float n2 = fbm(fragPosition * 11.0 + 7.0);
-        albedo *= 0.88 + 0.24 * n1;
-        albedo *= 0.94 + 0.12 * n2;
+        float detail = 1.0 - water; // niente rumore sull'acqua
+        albedo *= mix(1.0, 0.88 + 0.24 * n1, detail);
+        albedo *= mix(1.0, 0.94 + 0.12 * n2, detail);
         float e = 0.08;
         vec3 grad = vec3(fbm(fragPosition*3.4+vec3(e,0,0))-n1,
                          fbm(fragPosition*3.4+vec3(0,e,0))-n1,
                          fbm(fragPosition*3.4+vec3(0,0,e))-n1) / e;
         grad -= N * dot(grad, N);
-        N = normalize(N - grad * (quality >= 2 ? 0.10 : 0.06));
+        N = normalize(N - grad * (quality >= 2 ? 0.10 : 0.06) * detail);
         rough = clamp(0.55 + 0.45 * n2, 0.25, 1.0);
-        ao = clamp(0.72 + 0.38 * n1, 0.55, 1.0) * (0.82 + 0.18 * clamp(N.y,0.0,1.0));
-        // Acqua/superfici lisce blu e piatte: roughness bassa, riflesso.
-        float waterish = smoothstep(0.08,0.25,albedo.b-albedo.r) * smoothstep(0.75,0.95,N.y);
-        rough = mix(rough, 0.12, waterish);
+        ao = mix(1.0, clamp(0.72 + 0.38 * n1, 0.55, 1.0)
+                     * (0.82 + 0.18 * clamp(N.y,0.0,1.0)), detail);
     }
+    rough = mix(rough, 0.08, water); // pelo liscio a ogni qualita'
 
     vec3 skyAmb    = toLinear(ambientColor) * ambientIntensity * 1.25;
     vec3 groundAmb = skyAmb * vec3(0.55, 0.48, 0.40);
@@ -139,13 +150,13 @@ void main()
 
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
     float sunUp = clamp(sunDirection.y * 2.0 + 0.3, 0.0, 1.0);
-    color += rim * 0.22 * (skyAmb * 1.6 + toLinear(sunColor) * 0.35 * sunUp) * mix(vec3(1.0), albedo, 0.5);
+    color += rim * 0.22 * (1.0 - water) * (skyAmb * 1.6 + toLinear(sunColor) * 0.35 * sunUp) * mix(vec3(1.0), albedo, 0.5);
 
     // SSS fake: wrap gia' in shade + retroilluminazione calda quando
     // guardi verso il sole attraverso pelle/foglie (albedo calda).
     float back = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), 3.0);
     float warmAlb = clamp(albedo.r - albedo.b, 0.0, 1.0);
-    color += back * warmAlb * toLinear(sunColor) * albedo * 0.35 * sh;
+    color += back * warmAlb * toLinear(sunColor) * albedo * 0.35 * sh * (1.0 - water);
     // Riflessione ambiente/planare finta: fresnel * gradiente cielo
     // riflesso + glint sole. Sulle superfici piatte lisce (acqua)
     // legge come riflesso planare del cielo, senza secondo render.
@@ -153,8 +164,45 @@ void main()
     vec3 envCol = mix(groundAmb, skyAmb * 1.8, clamp(R.y*0.5+0.5,0.0,1.0));
     float fres = pow(1.0 - max(dot(N,V),0.0), 5.0);
     float reflAmt = mix(0.04, 0.85, fres) * (1.0 - rough) * (1.0 - rough);
-    color += envCol * reflAmt * mix(vec3(1.0), albedo, 0.35);
-    color += toLinear(sunColor) * pow(max(dot(R,L),0.0), 180.0) * (1.0-rough) * 1.4 * sh;
+    color += envCol * reflAmt * mix(vec3(1.0), albedo, 0.35) * (1.0 - water);
+    color += toLinear(sunColor) * pow(max(dot(R,L),0.0), 180.0) * (1.0-rough) * 1.4 * sh * (1.0 - water);
+
+    // --- Acqua: riflesso del cielo, niente altro. ---
+    // Onde leggere: tre seni direzionali lenti che inclinano appena
+    // la normale (niente rumore, niente macchie). Il raggio riflesso
+    // campiona un gradiente di cielo zenit/orizzonte costruito dai
+    // colori gia' in scena (skyColor, lo stesso del cielo vero),
+    // cosi' segue alba/crepuscolo/notte e il sole che ritorna.
+    // Fresnel: quasi trasparente guardando dall'alto, specchio a
+    // radenza; il sole lascia una scia stretta + alone morbido.
+    float outAlpha = texel.a;
+    if (water > 0.001) {
+        vec2 wp = fragPosition.xz;
+        float wt = time * 0.55;
+        vec2 slope = vec2(0.0);
+        slope += vec2( 0.80,  0.60) * cos(dot(wp, vec2( 0.80,  0.60)) * 1.9 + wt * 1.15) * 0.030;
+        slope += vec2(-0.45,  0.89) * cos(dot(wp, vec2(-0.45,  0.89)) * 3.1 - wt * 0.85) * 0.020;
+        slope += vec2( 0.97, -0.24) * cos(dot(wp, vec2( 0.97, -0.24)) * 5.3 + wt * 1.60) * 0.011;
+        vec3 Nw = normalize(vec3(-slope.x, 1.0, -slope.y));
+        vec3 Rw = reflect(-V, Nw);
+        // Stesso gradiente del cielo a schermo: zenit sky*0.55,
+        // orizzonte sky*1.25 (DrawSkyGradient).
+        vec3 horizon = toLinear(clamp(skyColor * 1.25, 0.0, 1.0));
+        vec3 zenith  = toLinear(skyColor * 0.55);
+        vec3 skyRefl = mix(horizon, zenith, pow(clamp(Rw.y, 0.0, 1.0), 0.55)) * 1.35;
+        float ndv = max(dot(Nw, V), 0.0);
+        float fresW = 0.03 + 0.97 * pow(1.0 - ndv, 3.0); // artistico: leggibile in isometrica
+        float reflW = clamp(fresW, 0.10, 0.92);
+        vec3 base = albedo * (skyAmb * 0.85 + sun * max(dot(Nw, L), 0.0) * 0.22 * sh);
+        vec3 waterCol = mix(base, skyRefl, reflW);
+        float sunDot = max(dot(Rw, L), 0.0);
+        waterCol += toLinear(sunColor) * sh
+                  * (pow(sunDot, 240.0) * 2.2 + pow(sunDot, 48.0) * 0.18);
+        color = mix(color, waterCol, water);
+        // Alpha di vertice finalmente rispettata (bassa a riva,
+        // alta al largo), piu' opaca dove riflette.
+        outAlpha = mix(outAlpha, clamp(waterAlpha + reflW * 0.35, 0.0, 1.0), water);
+    }
 
     for (int i = 0; i < lightsCount && i < MAX_LIGHTS; i++) {
         vec3 lv = lightPositions[i] - fragPosition;
@@ -205,5 +253,5 @@ void main()
         }
     }
 
-    finalColor = vec4(color, texel.a);
+    finalColor = vec4(color, outAlpha);
 }

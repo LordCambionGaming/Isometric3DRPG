@@ -99,6 +99,20 @@ static void RaylibLogToFile(int level, const char* text, va_list args) {
 
 }
 
+// Dati stradali dei villaggi per World: ostacoli (mura/case, le
+// strade esterne non li attraversano) e porte (le strade esterne
+// arrivano al varco, non al centro dentro le mura). Da chiamare
+// prima di ogni UpdateRoadNetwork che puo' costruire strade nuove.
+static void SyncVillageRoadData(World* world, Village* village) {
+    if (!world || !village) return;
+    world->SetRoadObstacles(village->RoadExclusionBounds());
+    std::vector<std::pair<Vector2, Vector2>> gates;
+    for (const auto& [center, gate] : village->VillageGates())
+        gates.emplace_back(Vector2{ center.x, center.z },
+                           Vector2{ gate.x, gate.z });
+    world->SetVillageGates(gates);
+}
+
 
 
 
@@ -407,6 +421,8 @@ void Game::Shutdown() {
 
     }
 
+    m_suspendedState.reset();
+
 
 
     if (m_testMob) m_testMob.reset();
@@ -556,8 +572,7 @@ void Game::CreateGameSession() {
     //    il valore procedurale (sbagliato): usiamo direttamente la costante del flatten.
 
     Vector3 spawnPos = spawn;
-    // La quota del villaggio livellato e asciugato da ForceDryArea e 6.0f
-    spawnPos.y = 6.0f;
+    spawnPos.y = m_world->GetHeightAt(spawnPos.x, spawnPos.z);
 
     m_player->SetPosition(spawnPos);
 
@@ -730,7 +745,7 @@ void Game::AdvanceSessionLoadingStep(float deltaTime) {
 
         if (m_sessionChunkIndex == m_sessionChunks.size() && m_village && m_world) {
 
-            m_world->SetRoadObstacles(m_village->RoadExclusionBounds());
+            SyncVillageRoadData(m_world.get(), m_village.get());
 
             for (const Vector3& center : m_village->GetVillageCenters()) {
 
@@ -1152,7 +1167,10 @@ bool Game::SaveGame() {
 
     // Se salvi dentro una cripta, la posizione salvata e' quella fuori
     // dalla torre: le coordinate locali del dungeon non devono finire nel file.
-    data.playerPosition = IsInDungeon() ? m_exteriorPosition : m_player->GetPosition();
+    data.playerPosition = (IsInDungeon() || m_activeBuilding >= 0 ||
+                           m_inForestEncounter)
+                              ? m_exteriorPosition
+                              : m_player->GetPosition();
     data.dungeon = m_dungeonProgress;
 
     data.worldSeedText = m_worldSeedText;
@@ -1435,11 +1453,18 @@ void Game::RefreshNavigationBounds() {
     // Minecraft. Con tutti i villaggi del mondo, ogni casella dell'A*
     // controllava migliaia di rettangoli e il gioco si congelava.
     std::vector<Rectangle> bounds;
+    if (m_player) m_lastNavBoundsPos = m_player->GetPosition();
     if (m_village && m_player) {
         const Vector3 p = m_player->GetPosition();
         for (const Rectangle& r : m_village->CollisionBounds()) {
-            const float cx = r.x + r.width * 0.5f, cz = r.y + r.height * 0.5f;
-            const float dx = cx - p.x, dz = cz - p.z;
+            // Distanza dal RETTANGOLO, non dal suo centro: una corsa
+            // di muro e' lunga 54 m, col centro come riferimento i
+            // tratti lontani dal centro sparivano dai bound pur
+            // essendo vicini al player, e li' si passava attraverso.
+            const float dx = std::max({ r.x - p.x, 0.0f,
+                                        p.x - (r.x + r.width) });
+            const float dz = std::max({ r.y - p.z, 0.0f,
+                                        p.z - (r.y + r.height) });
             if (dx * dx + dz * dz <= 100.0f * 100.0f) bounds.push_back(r);
         }
     }
@@ -1617,6 +1642,7 @@ void Game::MaterializeStronghold() {
     if (!m_strongholdSiteReady) return;
     m_strongholdMaterialized = true;
     m_world->FlattenAreaLikeVillage(m_strongholdPos.x, m_strongholdPos.z, 24.0f);
+    m_strongholdPos.y = m_world->GetHeightAt(m_strongholdPos.x, m_strongholdPos.z);
     m_world->AddRoadObstacle({ m_strongholdPos.x - 10.0f, m_strongholdPos.z - 10.0f, 20.0f, 20.0f });
     if (m_questLog.story.elvesMet && !m_strongholdPathAdded) {
         m_strongholdPathAdded = true;
@@ -1855,6 +1881,7 @@ void Game::MaterializeTower(dungeon::TowerId towerId) {
     tower.yawDegrees = std::round(rawYaw / (3.14159265f * 0.5f)) * 90.0f;
     tower.tier = dungeon::TierForDistance(distStart, m_worldSeedValue, towerId);
     m_world->FlattenAreaLikeVillage(wantX, wantZ, 17.0f);
+    tower.position.y = m_world->GetHeightAt(wantX, wantZ);
     m_world->AddRoadObstacle({ wantX - 6.5f, wantZ - 6.5f, 13.0f, 13.0f });
     const float yawRad = tower.yawDegrees * DEG2RAD;
     m_world->AddRoadEndpoint(wantX + std::sin(yawRad) * 13.0f,
@@ -2064,6 +2091,7 @@ void Game::MaterializeElvenForest() {
     if (!m_elvenSiteReady) return;
     m_elvenMaterialized = true;
     m_world->FlattenAreaLikeVillage(m_elvenPos.x, m_elvenPos.z, 26.0f);
+    m_elvenPos.y = m_world->GetHeightAt(m_elvenPos.x, m_elvenPos.z);
     m_world->AddRoadObstacle({ m_elvenPos.x - 12.0f, m_elvenPos.z - 12.0f, 24.0f, 24.0f });
     if (m_assetManager && m_lightingSystem && !m_elvesReady) {
         Shader lighting = m_lightingSystem->GetShader();
@@ -2379,6 +2407,7 @@ void Game::UpdateWildChickenSpawner(float dt) {
 
 void Game::ResetGameSession() {
 
+    m_suspendedState.reset(); // pausa/overlay di una sessione chiusa
     if (m_testMob) m_testMob.reset();
     m_wildChickens.clear();
     m_chickenSpawnTimer = 4.0f;
@@ -2589,7 +2618,7 @@ if (added) {
         }
     }
 
-    m_world->SetRoadObstacles(m_village->RoadExclusionBounds());
+    SyncVillageRoadData(m_world.get(), m_village.get());
 
     // Asciuga SOLO i villaggi appena nati, non tutti ogni volta:
     // ForceDryArea riscansiona tutti i chunk caricati.
@@ -2608,6 +2637,18 @@ if (added) {
 }
 
 
+
+    // Bound di collisione sempre quelli del posto dove sei: prima
+    // si registravano solo al caricamento e alla nascita di un
+    // villaggio, filtrati entro 100 m dal player di quel momento.
+    // Tornando in un villaggio gia' noto da lontano, mura e case
+    // non erano piu' nei bound e player/NPC ci passavano attraverso.
+    {
+        const float ndx = villageUpdatePlayerPos.x - m_lastNavBoundsPos.x;
+        const float ndz = villageUpdatePlayerPos.z - m_lastNavBoundsPos.z;
+        if (ndx * ndx + ndz * ndz >= 8.0f * 8.0f)
+            RefreshNavigationBounds();
+    }
 
     m_village->Update(*m_world, m_navigation, villageUpdatePlayerPos, deltaTime, timeOfDay);
 
@@ -2738,7 +2779,7 @@ void Game::Render() {
 
 
         // Sistema luci dinamico: registro del frame dalle fonti vere
-        // della scena (torce dungeon/torre, lanterne villaggio,
+        // della scena (torce dungeon/torre, bracieri villaggio,
         // forgia/candele, lanterna del player col buio). Le 8 piu'
         // vicine alla camera vanno allo shader.
         if (m_lightingSystem) {
@@ -2755,10 +2796,15 @@ void Game::Render() {
                     m_lightingSystem->RegisterTorch(lp, 7.0f, 0.9f);
             } else if (worldVisible) {
                 if (m_village && m_world && darkness > 0.12f) {
-                    for (const Vector3& lp : m_village->LanternPositions(
+                    // Bracieri del villaggio: la fiamma piccola la
+                    // disegna Village::Render nella coppa, qui si
+                    // registra solo la luce (flame=false, niente
+                    // doppia fiamma billboard volante sopra).
+                    for (const Vector3& bp : m_village->BrazierPositions(
                              *m_world, camera.target, 55.0f))
-                        m_lightingSystem->RegisterLantern(lp, 10.0f,
-                                                          0.35f + 0.75f * darkness);
+                        m_lightingSystem->RegisterLight(
+                            { bp, Color{ 255, 166, 72, 255 }, 10.0f,
+                              0.35f + 0.75f * darkness, 0.85f, false });
                 }
                 // Torce ai lati del portone delle torri vicine (stesse
                 // coordinate locali di RenderTower, ruotate col yaw).
@@ -2774,7 +2820,9 @@ void Game::Render() {
                             const float lx = side * 2.75f, lz = 5.0f;
                             m_lightingSystem->RegisterTorch(
                                 { tower.position.x + lx * std::cos(yaw) + lz * std::sin(yaw),
-                                  tower.position.y + 4.55f,
+                                  // Base fiamma dentro la coppa
+                                  // (bordo a +4.31), non volante sopra.
+                                  tower.position.y + 4.30f,
                                   tower.position.z - lx * std::sin(yaw) + lz * std::cos(yaw) },
                                 10.0f, 0.45f + 0.8f * darkness);
                         }
@@ -3092,7 +3140,13 @@ void Game::Render() {
 
 
 
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back)) {
+    // ESC (o il tasto Indietro rimappato) non fa MAI uscire da
+    // dungeon/interni/encounter: apre il menu di pausa, e da li' si
+    // riprende esattamente dov'eri. Da dungeon e interni si esce
+    // solo dalla porta. La pausa e' un overlay: lo stato sotto
+    // (piano del dungeon, turno, interno) resta sospeso e vivo.
+    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back) ||
+        IsKeyPressed(KEY_ESCAPE)) {
 
         if (m_pendingBuildingIndex >= 0) {
 
@@ -3104,9 +3158,13 @@ void Game::Render() {
 
             m_interactionMenu.Close();
 
-        } else if (m_gameState && m_gameState->GetType() == GameStateType::Playing) {
+        } else if (m_gameState && !m_suspendedState &&
+                   (m_gameState->GetType() == GameStateType::Playing ||
+                    m_gameState->GetType() == GameStateType::Dungeon ||
+                    m_gameState->GetType() == GameStateType::VillageInterior ||
+                    m_gameState->GetType() == GameStateType::ForestEncounter)) {
 
-            SetState(std::make_unique<PauseState>(this));
+            OpenOverlayState(std::make_unique<PauseState>(this));
 
         }
 

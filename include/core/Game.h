@@ -163,6 +163,7 @@ private:
     int m_chickenAnimCount = 0;
     std::unique_ptr<HUD> m_hud;
     NavigationSystem m_navigation;
+    Vector3 m_lastNavBoundsPos{ 1e9f, 0.0f, 1e9f }; // refresh bounds al muoversi
     std::unique_ptr<core::CombatSystem> m_combatSystem;
     Mob* m_hoveredMob = nullptr;
     int m_hoverTileX = -1;

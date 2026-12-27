@@ -3,6 +3,7 @@
 #include "core/CombatSystem.h"
 #include "core/Game.h"
 #include "core/KeyBindings.h"
+#include "core/Localization.h"
 #include "entities/Mob.h"
 #include "entities/Player.h"
 #include "rendering/Camera3DController.h"
@@ -63,6 +64,8 @@ ForestEncounterState::ForestEncounterState(Game* game)
 }
 
 void ForestEncounterState::Enter() {
+    if (m_entered) return; // ripresa da pausa: turno e mosse restano
+    m_entered = true;
     m_path.clear();
     m_pathIndex = 0;
     m_moving = false;
@@ -140,6 +143,13 @@ void ForestEncounterState::SetMoveTarget(float x, float z) {
     const auto [startX, startZ] = ForestCellForPosition(player->GetPosition().x, player->GetPosition().z);
     const auto [targetX, targetZ] = ForestCellForPosition(x, z);
     if (!IsForestCellWalkable(targetX, targetZ)) return;
+    if (HasLivingEnemies() && targetZ >= kForestGridSizeZ - 1) {
+        // Uscita sud = fuggire indietro: chiusa finche' c'e' chi
+        // combatte. Avanti (nord) o combatti, non si rifiuta.
+        m_statusText = lang::Get("forest.no_flee");
+        m_statusTimer = 2.5f;
+        return;
+    }
 
     std::array<int, kForestCellCount> parents;
     parents.fill(-1);
@@ -269,7 +279,10 @@ void ForestEncounterState::Update(float deltaTime) {
             const float nextX = before.x + dx * ratio;
             const float nextZ = before.z + dz * ratio;
 
-            if (std::fabs(nextX) <= 1.0f && (nextZ <= -5.2f || nextZ >= 5.2f)) {
+            // Nord = avanti, sempre aperto. Sud = indietro: solo a
+            // bosco libero, con nemici vivi non si fugge.
+            if (std::fabs(nextX) <= 1.0f &&
+                (nextZ <= -5.2f || (nextZ >= 5.2f && !HasLivingEnemies()))) {
                 m_game->ExitForestEncounter(nextZ <= -5.2f);
                 return;
             }
@@ -376,10 +389,10 @@ void ForestEncounterState::Render() {
         ui::theme::DrawTextCentered(font, m_statusText.c_str(), GetScreenWidth() * 0.5f, 72.0f, 19.0f, Color{ 255, 215, 130, 255 });
     }
 
-    const Rectangle banner = { 24.0f, GetScreenHeight() - 68.0f, 520.0f, 44.0f };
+    const Rectangle banner = { 24.0f, GetScreenHeight() - 68.0f, 680.0f, 44.0f };
     DrawRectangleRounded(banner, 0.08f, 6, Color{ 18, 15, 15, 225 });
     DrawRectangleRoundedLines(banner, 0.08f, 6, ui::theme::kGoldDim);
-    ui::theme::DrawTextCentered(font, "Clicca per muoverti/attaccare | Uscita Nord/Sud (o E) per fuggire",
+    ui::theme::DrawTextCentered(font, lang::Get(HasLivingEnemies() ? "forest.banner" : "forest.banner_clear").c_str(),
         banner.x + banner.width * 0.5f, banner.y + 13.0f, 16.0f, ui::theme::kBone);
 
     if (m_turnPhase == TurnPhase::PlayerTurn && HasLivingEnemies()) {
@@ -403,7 +416,7 @@ void ForestEncounterState::Render() {
 
 void ForestEncounterState::HandleInput() {
     if (IsKeyPressed(KEY_I)) {
-        m_game->SetState(std::make_unique<InventoryState>(m_game));
+        m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game));
         return;
     }
 
@@ -424,7 +437,14 @@ void ForestEncounterState::HandleInput() {
     Player* player = m_game->GetPlayer();
     if ((core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm) || IsKeyPressed(KEY_E)) && player) {
         const Vector3 pPos = player->GetPosition();
-        if (std::fabs(pPos.x) <= 1.5f && (pPos.z <= -3.5f || pPos.z >= 3.5f)) {
+        // E a nord: vai avanti. E a sud con nemici vivi: niente fuga.
+        if (std::fabs(pPos.x) <= 1.5f && pPos.z >= 3.5f && HasLivingEnemies()) {
+            m_statusText = lang::Get("forest.no_flee");
+            m_statusTimer = 2.5f;
+            return;
+        }
+        if (std::fabs(pPos.x) <= 1.5f &&
+            (pPos.z <= -3.5f || (pPos.z >= 3.5f && !HasLivingEnemies()))) {
             m_game->ExitForestEncounter(pPos.z <= -3.5f);
             return;
         }
@@ -471,7 +491,12 @@ void ForestEncounterState::RenderClearing(Game* game, Vector3 cameraPosition, Ve
     DrawCube({ 0.0f, 0.005f, 0.0f }, 2.0f, 0.02f, 12.0f, Color{ 140, 110, 75, 255 });
 
     DrawCube({ 0.0f, 0.03f, -5.5f }, 1.8f, 0.04f, 0.9f, Color{ 220, 190, 90, 200 });
-    DrawCube({ 0.0f, 0.03f,  5.5f }, 1.8f, 0.04f, 0.9f, Color{ 220, 190, 90, 200 });
+    // Uscita sud spenta con nemici vivi: indietro non si fugge.
+    bool enemiesAlive = false;
+    if (game) for (const auto& mob : game->GetForestEncounterMobs())
+        if (mob && mob->IsAlive()) enemiesAlive = true;
+    DrawCube({ 0.0f, 0.03f,  5.5f }, 1.8f, 0.04f, 0.9f,
+             enemiesAlive ? Color{ 90, 85, 75, 200 } : Color{ 220, 190, 90, 200 });
 
     for (int cx = 0; cx < kForestGridSizeX; ++cx) {
         for (int cz = 0; cz < kForestGridSizeZ; ++cz) {

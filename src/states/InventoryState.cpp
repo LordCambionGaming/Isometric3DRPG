@@ -128,9 +128,9 @@ void InventoryState::HandleInput() {
                   [](const core::ItemStack& s) { return s.id == core::kNoItem || s.count <= 0; }), inv.end());
             m_isDragging = false;
         }
-        if (m_game->IsInDungeon() && m_game->HasSuspendedState()) {
+        if (m_game->HasSuspendedState()) {
             m_game->SetupPlayerVisuals();
-            m_game->ResumeSuspendedState(); // torna nel dungeon, non fuori
+            m_game->ResumeSuspendedState(); // dungeon/encounter: torna li', identico
         } else if (m_game->GetActiveBuilding() >= 0) {
             m_game->SetupPlayerVisuals();
             m_game->SetState(std::make_unique<VillageInteriorState>(m_game, m_game->GetActiveBuilding()));
@@ -458,7 +458,7 @@ void InventoryState::Render3DPreview(Rectangle bounds) {
 }
 
 void InventoryState::DrawSlot(Rectangle rect, core::ItemId id, int count, bool isHovered, const char* label, bool isInvalidDrop) {
-    Color bg = isInvalidDrop ? Fade(RED, 0.45f) : (isHovered ? Color{ 58, 48, 32, 230 } : Color{ 16, 14, 12, 210 });
+    Color bg = isInvalidDrop ? Fade(RED, 0.45f) : (isHovered ? Color{ 102, 94, 78, 235 } : Color{ 72, 70, 66, 225 });
     Color border = isInvalidDrop ? RED : (isHovered ? kGoldBright : kGoldDim);
     DrawRectangleRec(rect, bg);
     DrawRectangleLinesEx(rect, isHovered ? 2.5f : 1.5f, border);
@@ -474,9 +474,7 @@ void InventoryState::DrawSlot(Rectangle rect, core::ItemId id, int count, bool i
     if (id != core::kNoItem) {
         ItemVisuals* visuals = m_game ? m_game->GetItemVisuals() : nullptr;
         if (visuals) {
-            if (m_outlineShaderOk) BeginShaderMode(m_outlineShader);
             visuals->DrawIcon(id, { rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4 });
-            if (m_outlineShaderOk) EndShaderMode();
         } else if (const core::ItemDef* def = core::GetItem(id)) {
             const std::string name = lang::ItemName(def->key);
             DrawText(TextSubtext(name.c_str(), 0, 5), (int)rect.x + 4, (int)rect.y + 18, 11, kBone);
@@ -495,6 +493,25 @@ void InventoryState::DrawTooltip(Vector2 mousePos, core::ItemId id, int count) c
     const core::ItemDef* def = core::GetItem(id);
     if (!def) return;
 
+    auto localizedCategory = [](core::ItemCategory cat) -> std::string {
+        switch (cat) {
+            case core::ItemCategory::Weapon:     return lang::Get("inventory.cat_weapon");
+            case core::ItemCategory::Armor:      return lang::Get("inventory.cat_armor");
+            case core::ItemCategory::Consumable: return lang::Get("inventory.cat_consumable");
+            case core::ItemCategory::Misc:       return lang::Get("inventory.cat_misc");
+        }
+        return "?";
+    };
+    auto localizedGrip = [](core::WeaponGrip grip) -> std::string {
+        switch (grip) {
+            case core::WeaponGrip::Unarmed:   return lang::Get("inventory.unarmed");
+            case core::WeaponGrip::OneHanded: return lang::Get("inventory.one_hand");
+            case core::WeaponGrip::TwoHanded: return lang::Get("inventory.two_hand");
+            case core::WeaponGrip::Bow:       return lang::Get("inventory.bow");
+        }
+        return "?";
+    };
+
     const Font& font = UIFont();
     const std::string title = lang::ItemName(def->key);
     std::string sub;
@@ -507,7 +524,7 @@ void InventoryState::DrawTooltip(Vector2 mousePos, core::ItemId id, int count) c
         case core::EquipSlot::LeftHand:  sub = lang::Get("inventory.left_hand"); break;
         case core::EquipSlot::Quiver:    sub = lang::Get("inventory.quiver"); break;
         case core::EquipSlot::AnyHand:   sub = lang::Get("inventory.one_hand"); break;
-        default:                         sub = core::ToString(def->category); break;
+        default:                         sub = localizedCategory(def->category); break;
     }
 
     std::vector<std::pair<std::string, Color>> lines;
@@ -515,7 +532,7 @@ void InventoryState::DrawTooltip(Vector2 mousePos, core::ItemId id, int count) c
     if (def->category == core::ItemCategory::Weapon) {
         lines.push_back({
             lang::Get("inventory.damage") + ": " + std::to_string(def->weapon.damage.count) + "d" + std::to_string(def->weapon.damage.sides) +
-                "  (" + core::ToString(def->weapon.grip) + ")",
+                "  (" + localizedGrip(def->weapon.grip) + ")",
             kGold
         });
     }

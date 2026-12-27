@@ -19,6 +19,8 @@ PlayingState::PlayingState(Game* game)
 }
 
 void PlayingState::Enter() {
+    if (m_entered) return; // ripresa da pausa: niente restart musica
+    m_entered = true;
     if (AudioManager* audio = m_game->GetAudioManager()) {
         audio->SetPlaylist({ "music/adventureTogether.mp3", "music/luter.mp3" }, true);
     }

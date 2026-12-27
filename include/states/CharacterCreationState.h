@@ -29,7 +29,7 @@ public:
     CharacterCreationState(Game* game, const Progress& progress);
 
     void Enter() override;
-    void Exit() override {}
+    void Exit() override;
     void Update(float deltaTime) override;
     void Render() override;
     void HandleInput() override;
@@ -90,6 +90,8 @@ private:
 
     // 3D Preview
     Camera3D m_previewCamera{};
+    RenderTexture2D m_previewTexture{};
+    bool m_hasPreviewTexture = false;
     Model* m_previewBodyModel = nullptr;
     Model* m_previewHairModel = nullptr;
     std::array<Model*, 3> m_previewEquipModels = { nullptr, nullptr, nullptr };

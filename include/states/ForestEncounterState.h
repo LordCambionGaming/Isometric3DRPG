@@ -25,6 +25,7 @@ private:
         EnemyTurn
     };
 
+    bool m_entered = false;
     TurnPhase m_turnPhase = TurnPhase::PlayerTurn;
     int m_movesLeft = 4;
     bool m_hasAction = true;

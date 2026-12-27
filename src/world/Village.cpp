@@ -357,9 +357,21 @@ void DrawCandle(Vector3 position, float radius, float height, int slices, Color 
 
     DrawCylinder(position, radius, radius, height, slices, Color{218,203,164,255});
 
-    DrawSphere({position.x, position.y+height+radius, position.z}, radius*1.15f, flameColor);
+    // Fiamma bassa e attaccata allo stoppino: base sulla cima della
+    // candela, non una sfera volante sopra.
+    DrawSphere({position.x, position.y+height+radius*0.55f, position.z}, radius*0.95f, flameColor);
 
 }
+
+// Braciere medievale su palo di legno, procedurale (niente modello
+// lampione moderno): istanza sentinella disegnata in Village::Render.
+// La base della fiamma sta dentro la coppa, a questa quota dal suolo:
+// Render e BrazierPositions devono usare lo stesso numero.
+constexpr const char* kBrazierAsset = "village/brazier";
+constexpr float kBrazierFlameBaseY = 1.70f;
+// Piano villaggio: mura sul quadrato di semi-lato 27, unico varco la
+// porta sud locale (+Z) larga fino ai pilastri a |x| 3.7..5.3.
+constexpr float kWallHalf = 27.0f;
 
 
 
@@ -476,12 +488,12 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
 
     {
         // Oggetti veri sparsi dal seed: barili, casse, panca, fieno,
-        // lanterna, cartello, pozzo. Stanno vicino alle case ma
-        // fuori dai sentieri, e ogni villaggio ha i suoi.
+        // cartello, pozzo. Niente lampioni moderni: la luce la fanno
+        // i bracieri su palo qui sotto. Fuori dai sentieri sempre.
         static const char* kVillageProps[]={
             "village/props/barrel.glb","village/props/crate_stack.glb",
             "village/props/bench.glb","village/props/haystack.glb",
-            "village/props/lantern_post.glb","village/props/signpost.glb",
+            "village/props/signpost.glb",
             "village/props/well.glb","village/props/fence_2m.glb"};
         const int propCount=6+static_cast<int>(villageSeed%5u);
         for(int i=0;i<propCount;++i){
@@ -490,7 +502,7 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
             const float angle=static_cast<float>(h%3600u)/3600.0f*6.2831853f;
             const float radius=6.0f+static_cast<float>((h>>9)%13u);
             Instance prop;
-            prop.asset=kVillageProps[(h>>5)%8u];
+            prop.asset=kVillageProps[(h>>5)%7u];
             prop.center=center;
             prop.position=rotatePosition({std::cos(angle)*radius,0.0f,
                                           std::sin(angle)*radius});
@@ -536,21 +548,20 @@ bool Village::AddVillageLayout(Vector3 center, float villageYawDegrees, unsigned
         }
     }
 
-    // Lanterne garantite: angoli della piazza e cancello. Stanno
-    // fuori dalle strade per costruzione e alimentano le luci vere.
+    // Bracieri garantiti: angoli della piazza e ai lati della porta.
+    // Fuori dalle strade per costruzione, alimentano le luci vere.
+    // Nessun modello da caricare: li disegna Render (palo + coppa).
     for(const Vector2& lp : { Vector2{5.2f,5.2f}, Vector2{-5.2f,5.2f},
                               Vector2{5.2f,-5.2f}, Vector2{-5.2f,-5.2f},
                               Vector2{3.4f,25.5f}, Vector2{-3.4f,25.5f} }){
-        Instance lantern;
-        lantern.asset="village/props/lantern_post.glb";
-        lantern.center=center;
-        lantern.position=rotatePosition({lp.x,0.0f,lp.y});
-        lantern.yawDegrees=villageYawDegrees;
-        lantern.scale=1.0f;
-        lantern.tint=Color{232,224,212,255};
-        if(std::find(m_modelAssets.begin(),m_modelAssets.end(),lantern.asset)==m_modelAssets.end())
-            m_modelAssets.push_back(lantern.asset);
-        m_instances.push_back(std::move(lantern));
+        Instance brazier;
+        brazier.asset=kBrazierAsset;
+        brazier.center=center;
+        brazier.position=rotatePosition({lp.x,0.0f,lp.y});
+        brazier.yawDegrees=villageYawDegrees;
+        brazier.scale=1.0f;
+        brazier.tint=Color{232,224,212,255};
+        m_instances.push_back(std::move(brazier));
     }
 
     const auto homeFor=[&](VillageNpcRole role,int fallback){const std::string kind=BuildingKindForRole(role); for(int index=static_cast<int>(buildingStart);index<static_cast<int>(m_buildings.size());++index){if(m_buildings[static_cast<std::size_t>(index)].kind==kind) return index;} const int buildingCount=static_cast<int>(m_buildings.size())-static_cast<int>(buildingStart); return buildingCount==0?-1:static_cast<int>(buildingStart)+fallback%buildingCount;};
@@ -609,7 +620,10 @@ void Village::RebuildRoadRuns(){m_roadRuns.clear(); std::unordered_set<std::int6
                        {building.center.x+building.roadPath[seg].x,
                         building.center.z+building.roadPath[seg].y});
     for(const VillagePlan& plan:m_plans){
-        const Vector2 gate=RotateLocal(0.0f,34.0f,plan.yawDegrees);
+        // La strada interna finisce alla porta: soglia sulle mura.
+        // Fuori continua solo la strada esterna (World), che arriva
+        // allo stesso varco dall'altro lato.
+        const Vector2 gate=RotateLocal(0.0f,kWallHalf,plan.yawDegrees);
         addSegment({plan.center.x,plan.center.z},
                    {plan.center.x+gate.x,plan.center.z+gate.y});
         for(int dz=-6;dz<=6;++dz) for(int dx=-6;dx<=6;++dx)
@@ -617,6 +631,29 @@ void Village::RebuildRoadRuns(){m_roadRuns.clear(); std::unordered_set<std::int6
                 addTile(static_cast<int>(std::floor(plan.center.x))+dx,
                         static_cast<int>(std::floor(plan.center.z))+dz,true);
     }
+    // Niente cobble attraverso case/mura ne' fuori dalle mura: la
+    // larghezza 3 dei segmenti sborderebbe di una casella oltre la
+    // porta delle case e oltre il varco. Casella il cui centro cade
+    // in un bound di collisione, o fuori dal quadrato delle mura di
+    // ogni piano, via. La soglia della porta (centro nel varco)
+    // resta: e' li' che la strada interna finisce.
+    const std::vector<Rectangle> solid=CollisionBounds();
+    m_roadTiles.erase(std::remove_if(m_roadTiles.begin(),m_roadTiles.end(),
+        [&](const RoadTile& tile){
+            const float cx=tile.x+0.5f, cz=tile.z+0.5f;
+            for(const Rectangle& r:solid)
+                if(cx>r.x&&cx<r.x+r.width&&cz>r.y&&cz<r.y+r.height)
+                    return true;
+            for(const VillagePlan& plan:m_plans){
+                const Vector2 local=RotateLocal(cx-plan.center.x,
+                                                cz-plan.center.z,
+                                                -plan.yawDegrees);
+                if(std::fabs(local.x)<=kWallHalf+0.5f&&
+                   std::fabs(local.y)<=kWallHalf+0.5f)
+                    return false;
+            }
+            return true;
+        }),m_roadTiles.end());
 }
 
 void Village::ApplyNpcAssets(VillageNpc& npc){
@@ -834,24 +871,36 @@ Vector3 Village::FindSpawnPosition(const World& world) {
 
 std::vector<Rectangle> Village::CollisionBounds() const {
 
-    std::vector<Rectangle> bounds; bounds.reserve(m_buildings.size()*4+m_instances.size());
+    std::vector<Rectangle> bounds; bounds.reserve(m_buildings.size()+m_plans.size()*10+m_instances.size());
 
     const auto addLocalObstacle=[&](const Building& building,float localX,float localZ,float width,float depth){const Vector2 offset=RotateLocal(localX,localZ,building.yawDegrees); const float yaw=building.yawDegrees*DEG2RAD; const float halfX=std::fabs(std::cos(yaw))*width*0.5f+std::fabs(std::sin(yaw))*depth*0.5f; const float halfZ=std::fabs(std::sin(yaw))*width*0.5f+std::fabs(std::cos(yaw))*depth*0.5f; const float worldX=building.center.x+building.position.x+offset.x; const float worldZ=building.center.z+building.position.z+offset.y; bounds.push_back({worldX-halfX,worldZ-halfZ,halfX*2.0f,halfZ*2.0f});};
 
-    constexpr float wall=0.30f;
-
+    // Case: footprint PIENO, non solo le pareti sottili. Prima le
+    // caselle interne erano calpestabili (irraggiungibili solo per
+    // il controllo di attraversamento) e un click dentro casa era
+    // una destinazione valida. Ora dentro casa non si cammina: si
+    // arriva solo alla soglia della porta (doorStep, fuori dal
+    // footprint) e da li' si entra con l'interazione. Vale per
+    // player e NPC: entrambi si muovono col pathfinding su questi
+    // bound (Game::RefreshNavigationBounds -> NavigationSystem).
     for(const Building& building:m_buildings){
-        addLocalObstacle(building,-building.halfWidth+wall*0.5f,0.0f,wall,building.halfDepth*2.0f);
-        addLocalObstacle(building,building.halfWidth-wall*0.5f,0.0f,wall,building.halfDepth*2.0f);
-        addLocalObstacle(building,0.0f,-building.halfDepth+wall*0.5f,building.halfWidth*2.0f,wall);
-        addLocalObstacle(building,0.0f,building.halfDepth-wall*0.5f,building.halfWidth*2.0f,wall);
+        addLocalObstacle(building,0.0f,0.0f,
+                         (building.halfWidth+0.1f)*2.0f,
+                         (building.halfDepth+0.1f)*2.0f);
+        // Campanile della cappella sul retro, fuori dal footprint.
+        if(building.kind=="chapel")
+            addLocalObstacle(building,0.0f,-building.halfDepth-0.5f,1.5f,1.5f);
     }
 
-    // Mura perimetrali del piano (quadrato lato 54, cancello sud
-    // largo ~9): segmenti da 3 m, torri agli angoli. Cancello libero.
+    // Mura perimetrali ESATTE come disegnate in Render: corse piene
+    // nord/ovest/est, sud in due corse fino ai pilastri della porta,
+    // pilastri e torri d'angolo. Unico passaggio il varco tra i
+    // pilastri (|x| locale < 3.7). Prima erano segmenti da 3 m con
+    // un varco di collisione largo 12: si passava attraverso i
+    // pilastri e i tratti di muro ai lati della porta.
     for(const VillagePlan& plan:m_plans){
-        const float half=27.0f;
-        auto wallSeg=[&](float lx,float lz,float w,float d){
+        const float half=kWallHalf;
+        auto wallRun=[&](float lx,float lz,float w,float d){
             const Vector2 off=RotateLocal(lx,lz,plan.yawDegrees);
             const float yaw=plan.yawDegrees*DEG2RAD;
             const float hx=std::fabs(std::cos(yaw))*w*0.5f+std::fabs(std::sin(yaw))*d*0.5f;
@@ -859,14 +908,16 @@ std::vector<Rectangle> Village::CollisionBounds() const {
             const float wx=plan.center.x+off.x, wz=plan.center.z+off.y;
             bounds.push_back({wx-hx,wz-hz,hx*2.0f,hz*2.0f});
         };
-        for(float t=-half+1.5f;t<half;t+=3.0f){
-            wallSeg(t,-half,3.0f,1.0f);
-            if(std::fabs(t)>4.5f) wallSeg(t,half,3.0f,1.0f);
-            wallSeg(-half,t,1.0f,3.0f);
-            wallSeg(half,t,1.0f,3.0f);
+        wallRun(0.0f,-half,half*2.0f,1.0f);              // nord
+        wallRun(-half,0.0f,1.0f,half*2.0f);              // ovest
+        wallRun(half,0.0f,1.0f,half*2.0f);               // est
+        wallRun(-(half+4.5f)*0.5f,half,half-4.5f,1.0f);  // sud, fino alla porta
+        wallRun((half+4.5f)*0.5f,half,half-4.5f,1.0f);
+        for(int sx=-1;sx<=1;sx+=2){
+            wallRun(sx*4.5f,half,1.6f,1.8f);             // pilastri porta
+            for(int sz=-1;sz<=1;sz+=2)
+                wallRun(sx*half,sz*half,3.4f,3.4f);      // torri d'angolo
         }
-        for(int sx=-1;sx<=1;sx+=2) for(int sz=-1;sz<=1;sz+=2)
-            wallSeg(sx*half,sz*half,3.4f,3.4f);
     }
 
     for(const Instance& instance:m_instances){if(instance.buildingIndex>=0||instance.collisionRadius<0.75f||instance.asset.rfind("village/props/",0)!=0) continue; const Vector2 offset=RotateLocal(instance.position.x,instance.position.z,0.0f); const float radius=instance.collisionRadius*instance.scale; bounds.push_back({instance.center.x+instance.position.x+offset.x-radius,instance.center.z+instance.position.z+offset.y-radius,radius*2.0f,radius*2.0f});}
@@ -1195,8 +1246,11 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
         localBox(origin, yaw, 0, 4.35f, half, 7.6f, 0.5f, 1.2f, timber);
     }
 
-    // Prop veri (barili, lanterne, pozzo...): mai case/parti vecchie,
-    // quelle le disegna il generatore medievale qui sopra.
+    // Prop veri (barili, pozzo...): mai case/parti vecchie, quelle
+    // le disegna il generatore medievale qui sopra. I bracieri sono
+    // procedurali: palo di legno, coppa di ferro, fiamma piccola
+    // vera con base dentro la coppa (niente lampione, niente carbone
+    // nero). La luce dinamica la registra Game da BrazierPositions.
     for (const Instance& instance : m_instances) {
         if (instance.buildingIndex >= 0) continue;
         if (instance.asset.rfind("village/parts/", 0) == 0) continue;
@@ -1205,6 +1259,36 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
         const float z = instance.center.z + instance.position.z;
         if (!IsChunkVisible(world, { x, 0, z }, playerPosition) ||
             world.IsWaterAt(x, z)) continue;
+        if (instance.asset == kBrazierAsset) {
+            const float ground = world.GetHeightAt(x, z);
+            const Vector3 origin{ x, ground, z };
+            const float yaw = instance.yawDegrees;
+            const Color iron{ 74, 66, 58, 255 };
+            localBox(origin, yaw, 0, 0.09f, 0, 0.55f, 0.18f, 0.55f, stoneDark);
+            localBox(origin, yaw, 0, 0.82f, 0, 0.16f, 1.30f, 0.16f, timber);
+            pitchBox(origin, yaw, 0, 0.42f, 0.20f, 0.08f, 0.72f, 0.08f,
+                     38.0f, timberDark);
+            pitchBox(origin, yaw, 0, 0.42f, -0.20f, 0.08f, 0.72f, 0.08f,
+                     -38.0f, timberDark);
+            localBox(origin, yaw, 0, 1.42f, 0, 0.27f, 0.12f, 0.27f, iron);
+            localBox(origin, yaw, 0, 1.54f, 0, 0.37f, 0.16f, 0.37f, iron);
+            localBox(origin, yaw, 0, 1.66f, 0, 0.57f, 0.12f, 0.57f, iron);
+            // Brace accesa nella coppa, solo fiamma sopra: base della
+            // fiamma a kBrazierFlameBaseY, dentro il bordo (1.72).
+            localBox(origin, yaw, 0, 1.71f, 0, 0.42f, 0.04f, 0.42f,
+                     Color{ 214, 96, 32, 255 });
+            const float seed = x * 12.9898f + z * 78.233f;
+            const float flick = 0.92f + 0.08f * std::sin(time * 11.0f + seed)
+                                      + 0.04f * std::sin(time * 23.7f + seed * 1.7f);
+            const float sway = std::sin(time * 6.3f + seed) * 0.015f;
+            DrawCylinder({ x + sway, ground + kBrazierFlameBaseY, z },
+                         0.02f, 0.16f, 0.34f * flick, 7,
+                         Color{ 255, 122, 34, 255 });
+            DrawCylinder({ x + sway * 1.6f, ground + kBrazierFlameBaseY, z },
+                         0.01f, 0.09f, 0.24f * flick, 7,
+                         Color{ 255, 196, 84, 255 });
+            continue;
+        }
         const auto modelEntry = m_models.find(instance.asset);
         if (modelEntry == m_models.end() || !modelEntry->second ||
             modelEntry->second->meshCount == 0) continue;
@@ -1225,57 +1309,688 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
     }
 }
 
+// Interno medievale: stanza 10x9, porta a sud (z=+4.35, varco |x|<0.55).
+// Le coordinate dei mobili qui sotto sono le stesse delle collisioni in
+// VillageInteriorState.cpp (HitsInteriorFurniture): se si sposta un mobile
+// vanno spostate entrambe.
 void Village::RenderInterior(int buildingIndex, Vector3 cameraPosition, Vector3 playerPosition, Ray hoverRay) const {
+    const std::string buildingKind = buildingIndex >= 0 && buildingIndex < static_cast<int>(m_buildings.size())
+        ? m_buildings[static_cast<std::size_t>(buildingIndex)].kind : std::string{};
+    const bool isForge = buildingKind == "forge";
+    const bool isHall = buildingKind == "hall";
+    const bool isChapel = buildingKind == "chapel";
+    const float time = static_cast<float>(GetTime());
 
-    const std::string buildingKind=buildingIndex>=0&&buildingIndex<static_cast<int>(m_buildings.size())?m_buildings[static_cast<std::size_t>(buildingIndex)].kind:std::string{};
+    const Color plaster{ 203, 176, 138, 255 };
+    const Color plasterWarm{ 188, 158, 118, 255 };
+    const Color timber{ 96, 64, 38, 255 };
+    const Color timberDark{ 70, 45, 27, 255 };
+    const Color woodMid{ 128, 88, 52, 255 };
+    const Color woodLight{ 158, 112, 68, 255 };
+    const Color stone{ 128, 118, 106, 255 };
+    const Color stoneDark{ 94, 86, 78, 255 };
+    const Color iron{ 62, 60, 64, 255 };
+    const Color brass{ 178, 138, 62, 255 };
+    const Color clothRed{ 128, 44, 40, 255 };
+    const Color clothCream{ 226, 208, 176, 255 };
 
-    const Color timber{83,58,39,255}; const Color plaster{142,115,82,255}; const Color floor{105,80,58,255};
+    const Vector3 viewVector = Vector3Subtract(playerPosition, cameraPosition);
+    const float viewDistance = Vector3Length(viewVector);
+    const Ray viewRay = { cameraPosition,
+        viewDistance > 0.001f ? Vector3Scale(viewVector, 1.0f / viewDistance) : Vector3{ 0.0f, 0.0f, 0.0f } };
 
-    const Vector3 viewVector=Vector3Subtract(playerPosition,cameraPosition); const float viewDistance=Vector3Length(viewVector); const Ray viewRay={cameraPosition,viewDistance>0.001f?Vector3Scale(viewVector,1.0f/viewDistance):Vector3{0.0f,0.0f,0.0f}};
+    // Box con normali vere (shader luci). Solo i pezzi "fadeable" (parete
+    // sud e porta aperta) diventano trasparenti quando coprono il player:
+    // niente fantasmi scuri sui mobili bassi.
+    const auto box = [&](Vector3 position, float width, float height, float depth, Color color, bool fadeable = false) {
+        if (fadeable && viewDistance > 0.001f) {
+            const BoundingBox bounds = {
+                { position.x - width * 0.5f, position.y - height * 0.5f, position.z - depth * 0.5f },
+                { position.x + width * 0.5f, position.y + height * 0.5f, position.z + depth * 0.5f } };
+            const RayCollision hit = GetRayCollisionBox(viewRay, bounds);
+            if (hit.hit && hit.distance < viewDistance - 0.18f) {
+                BeginBlendMode(BLEND_ALPHA);
+                rlDisableDepthMask();
+                DrawLitCube(position, width, height, depth, Fade(color, 0.16f));
+                rlEnableDepthMask();
+                EndBlendMode();
+                return;
+            }
+        }
+        DrawLitCube(position, width, height, depth, color);
+    };
+    const auto boxYaw = [&](Vector3 position, float width, float height, float depth, float yawDegrees, Color color) {
+        DrawLitBoxYaw(position, width, height, depth, yawDegrees, color);
+    };
+    const auto boxTilt = [&](Vector3 position, float width, float height, float depth,
+                             Vector3 axis, float angleDegrees, Color color) {
+        rlPushMatrix();
+        rlTranslatef(position.x, position.y, position.z);
+        rlRotatef(angleDegrees, axis.x, axis.y, axis.z);
+        DrawLitCube({ 0.0f, 0.0f, 0.0f }, width, height, depth, color);
+        rlPopMatrix();
+    };
+    const auto cyl = [&](Vector3 from, Vector3 to, float radiusFrom, float radiusTo, Color color, int slices = 10) {
+        DrawCylinderEx(from, to, radiusFrom, radiusTo, slices, color);
+    };
+    const auto ellipsoid = [&](Vector3 position, float radiusX, float radiusY, float radiusZ, Color color) {
+        rlPushMatrix();
+        rlTranslatef(position.x, position.y, position.z);
+        rlScalef(radiusX, radiusY, radiusZ);
+        DrawSphere({ 0.0f, 0.0f, 0.0f }, 1.0f, color);
+        rlPopMatrix();
+    };
 
-    const auto drawInteriorCube=[&](Vector3 position,float width,float height,float depth,Color color){const BoundingBox bounds={{position.x-width*0.5f,position.y-height*0.5f,position.z-depth*0.5f},{position.x+width*0.5f,position.y+height*0.5f,position.z+depth*0.5f}}; bool occludesPlayer=false; if(viewDistance>0.001f){if(bounds.min.z>playerPosition.z-0.2f&&bounds.min.y<playerPosition.y+2.0f&&bounds.max.y>playerPosition.y){if(bounds.max.x>playerPosition.x-1.0f&&bounds.min.x<playerPosition.x+1.0f){occludesPlayer=true;}} if(!occludesPlayer){const RayCollision hit=GetRayCollisionBox(viewRay,bounds); occludesPlayer=hit.hit&&hit.distance<viewDistance-0.18f;}} if(occludesPlayer){BeginBlendMode(BLEND_ALPHA); rlDisableDepthMask(); DrawCube(position,width,height,depth,Fade(color,0.18f)); rlEnableDepthMask(); EndBlendMode();} else{DrawCube(position,width,height,depth,color);}};
+    // Fiamma BASSA con base attaccata a legna/stoppino: coni solidi, niente
+    // quad neri, niente sfere fluttuanti. Il tremolio cambia solo l'altezza
+    // della punta, la base resta ferma sul combustibile.
+    const auto flame = [&](Vector3 base, float scale, float phase) {
+        const float flicker = 0.92f + 0.08f * std::sin(time * 11.0f + phase)
+                            + 0.04f * std::sin(time * 23.0f + phase * 2.0f);
+        const float height = 0.36f * scale * flicker;
+        DrawCylinder(base, 0.0f, 0.13f * scale, height, 8, Color{ 232, 106, 32, 255 });
+        DrawCylinder({ base.x - 0.09f * scale, base.y, base.z + 0.03f * scale },
+                     0.0f, 0.08f * scale, height * 0.72f, 7, Color{ 240, 140, 40, 255 });
+        DrawCylinder({ base.x + 0.09f * scale, base.y, base.z - 0.03f * scale },
+                     0.0f, 0.07f * scale, height * 0.62f, 7, Color{ 240, 140, 40, 255 });
+        DrawCylinder({ base.x, base.y + 0.012f * scale, base.z },
+                     0.0f, 0.065f * scale, height * 0.58f, 8, Color{ 252, 204, 92, 255 });
+    };
+    const auto candle = [&](Vector3 base, float waxHeight, float phase) {
+        cyl({ base.x, base.y, base.z }, { base.x, base.y + 0.025f, base.z }, 0.075f, 0.06f, brass, 10);
+        cyl({ base.x, base.y + 0.02f, base.z }, { base.x, base.y + 0.02f + waxHeight, base.z },
+            0.038f, 0.034f, Color{ 236, 220, 188, 255 }, 9);
+        const float wickY = base.y + 0.02f + waxHeight;
+        cyl({ base.x, wickY, base.z }, { base.x, wickY + 0.025f, base.z }, 0.006f, 0.006f, timberDark, 5);
+        flame({ base.x, wickY + 0.018f, base.z }, 0.30f, phase);
+    };
 
-    drawInteriorCube({0.0f,-0.18f,0.0f},10.0f,0.36f,9.0f,floor); drawInteriorCube({0.0f,1.5f,-4.35f},10.0f,3.0f,0.3f,plaster); drawInteriorCube({-4.85f,1.5f,0.0f},0.3f,3.0f,9.0f,plaster); drawInteriorCube({4.85f,1.5f,0.0f},0.3f,3.0f,9.0f,plaster); drawInteriorCube({-2.65f,1.5f,4.35f},4.7f,3.0f,0.3f,plaster); drawInteriorCube({2.65f,1.5f,4.35f},4.7f,3.0f,0.3f,plaster); drawInteriorCube({0.0f,2.95f,4.35f},1.0f,0.2f,0.3f,timber);
+    // Cesta vera: doghe verticali intorno, fasce intrecciate a segmenti,
+    // bordo spesso e manico ad arco a segmenti di cilindro.
+    const auto basket = [&](Vector3 center, float radius, float height, int contents) {
+        const Color wicker{ 166, 122, 72, 255 };
+        const Color wickerDark{ 132, 94, 54, 255 };
+        cyl({ center.x, center.y + 0.01f, center.z }, { center.x, center.y + 0.05f, center.z },
+            radius * 0.78f, radius * 0.82f, wickerDark, 14);
+        constexpr int kStaves = 14;
+        for (int i = 0; i < kStaves; ++i) {
+            const float angle = static_cast<float>(i) / kStaves * 2.0f * PI;
+            const float rMid = radius * 0.92f;
+            boxYaw({ center.x + std::cos(angle) * rMid, center.y + height * 0.52f,
+                     center.z + std::sin(angle) * rMid },
+                   2.0f * PI * rMid / kStaves * 0.82f, height * 0.96f, 0.035f,
+                   -angle * RAD2DEG + 90.0f, i % 2 == 0 ? wicker : wickerDark);
+        }
+        for (int band = 0; band < 3; ++band) {
+            const float t = 0.22f + band * 0.34f;
+            const float rBand = radius * (0.84f + 0.16f * t) + 0.012f;
+            for (int i = 0; i < kStaves; ++i) {
+                const float angle = (static_cast<float>(i) + 0.5f) / kStaves * 2.0f * PI;
+                boxYaw({ center.x + std::cos(angle) * rBand, center.y + height * t,
+                         center.z + std::sin(angle) * rBand },
+                       2.0f * PI * rBand / kStaves * 0.94f, 0.055f, 0.045f,
+                       -angle * RAD2DEG + 90.0f, band == 1 ? wickerDark : wicker);
+            }
+        }
+        for (int i = 0; i < kStaves; ++i) {
+            const float angle = static_cast<float>(i) / kStaves * 2.0f * PI;
+            boxYaw({ center.x + std::cos(angle) * radius, center.y + height,
+                     center.z + std::sin(angle) * radius },
+                   2.0f * PI * radius / kStaves * 0.96f, 0.06f, 0.07f,
+                   -angle * RAD2DEG + 90.0f, wickerDark);
+        }
+        Vector3 previous{ center.x - radius, center.y + height, center.z };
+        for (int i = 1; i <= 10; ++i) {
+            const float angle = PI - static_cast<float>(i) / 10.0f * PI;
+            const Vector3 point{ center.x + std::cos(angle) * radius,
+                                 center.y + height + std::sin(angle) * radius * 0.95f, center.z };
+            cyl(previous, point, 0.026f, 0.026f, wickerDark, 7);
+            previous = point;
+        }
+        const float topY = center.y + height;
+        if (contents == 0) { // legna da ardere
+            cyl({ center.x - 0.16f, topY - 0.05f, center.z - 0.08f },
+                { center.x + 0.20f, topY + 0.16f, center.z - 0.02f }, 0.055f, 0.05f, timber, 8);
+            cyl({ center.x - 0.10f, topY - 0.04f, center.z + 0.14f },
+                { center.x + 0.14f, topY + 0.20f, center.z + 0.06f }, 0.05f, 0.045f, woodMid, 8);
+            cyl({ center.x + 0.16f, topY - 0.05f, center.z + 0.10f },
+                { center.x - 0.18f, topY + 0.12f, center.z - 0.12f }, 0.048f, 0.044f, timberDark, 8);
+        } else if (contents == 1) { // mele
+            const Color apple{ 168, 48, 40, 255 };
+            const Color appleGreen{ 128, 152, 58, 255 };
+            ellipsoid({ center.x - 0.13f, topY + 0.02f, center.z - 0.06f }, 0.085f, 0.075f, 0.085f, apple);
+            ellipsoid({ center.x + 0.10f, topY + 0.02f, center.z + 0.08f }, 0.085f, 0.075f, 0.085f, appleGreen);
+            ellipsoid({ center.x + 0.02f, topY + 0.09f, center.z - 0.10f }, 0.08f, 0.07f, 0.08f, apple);
+            ellipsoid({ center.x - 0.04f, topY + 0.03f, center.z + 0.14f }, 0.078f, 0.068f, 0.078f, apple);
+        } else if (contents == 2) { // carbone (forgia)
+            ellipsoid({ center.x - 0.12f, topY, center.z }, 0.13f, 0.08f, 0.11f, Color{ 38, 36, 40, 255 });
+            ellipsoid({ center.x + 0.12f, topY + 0.01f, center.z + 0.06f }, 0.12f, 0.075f, 0.10f, Color{ 48, 46, 52, 255 });
+            ellipsoid({ center.x, topY + 0.07f, center.z - 0.08f }, 0.11f, 0.07f, 0.10f, Color{ 42, 40, 46, 255 });
+        }
+    };
 
-    constexpr float gridCellSize=1.0f; for(int cellX=0;cellX<10;++cellX){for(int cellZ=0;cellZ<9;++cellZ){const float x=-4.5f+static_cast<float>(cellX); const float z=-4.0f+static_cast<float>(cellZ); DrawCubeWires({x,0.005f,z},gridCellSize*0.96f,0.005f,gridCellSize*0.96f,Color{75,55,35,140});}}
+    const auto barrel = [&](Vector3 center) {
+        constexpr int kStaves = 12;
+        for (int i = 0; i < kStaves; ++i) {
+            const float angle = static_cast<float>(i) / kStaves * 2.0f * PI;
+            boxYaw({ center.x + std::cos(angle) * 0.36f, center.y + 0.45f,
+                     center.z + std::sin(angle) * 0.36f },
+                   0.20f, 0.9f, 0.05f, -angle * RAD2DEG + 90.0f,
+                   i % 2 == 0 ? woodMid : timber);
+        }
+        for (const float bandY : { 0.14f, 0.45f, 0.78f }) {
+            for (int i = 0; i < kStaves; ++i) {
+                const float angle = (static_cast<float>(i) + 0.5f) / kStaves * 2.0f * PI;
+                boxYaw({ center.x + std::cos(angle) * 0.385f, center.y + bandY,
+                         center.z + std::sin(angle) * 0.385f },
+                       0.21f, 0.06f, 0.035f, -angle * RAD2DEG + 90.0f, iron);
+            }
+        }
+        cyl({ center.x, center.y + 0.88f, center.z }, { center.x, center.y + 0.92f, center.z },
+            0.34f, 0.34f, woodLight, 14);
+    };
 
-    if(std::fabs(hoverRay.direction.y)>0.0001f){const float floorDistance=-hoverRay.position.y/hoverRay.direction.y; if(floorDistance>0.0f){const float hitX=hoverRay.position.x+hoverRay.direction.x*floorDistance; const float hitZ=hoverRay.position.z+hoverRay.direction.z*floorDistance; const int cellX=static_cast<int>(std::floor(hitX+5.0f)); const int cellZ=static_cast<int>(std::floor(hitZ+4.5f)); if(cellX>=0&&cellX<10&&cellZ>=0&&cellZ<9){DrawCube({-4.5f+cellX,0.025f,-4.0f+cellZ},0.92f,0.025f,0.92f,Color{224,184,92,115});}}}
+    // Sedia: schienale sul lato locale +z, chi siede guarda -z.
+    const auto chair = [&](Vector3 center, float yawDegrees, Color cushion) {
+        const float yaw = yawDegrees * DEG2RAD;
+        const auto local = [&](float lx, float ly, float lz) {
+            return Vector3{ center.x + lx * std::cos(yaw) + lz * std::sin(yaw), center.y + ly,
+                            center.z - lx * std::sin(yaw) + lz * std::cos(yaw) };
+        };
+        for (const float lx : { -0.19f, 0.19f })
+            for (const float lz : { -0.19f, 0.19f })
+                box(local(lx, 0.23f, lz), 0.055f, 0.46f, 0.055f, timber);
+        boxYaw(local(0.0f, 0.48f, 0.0f), 0.48f, 0.06f, 0.48f, yawDegrees, woodMid);
+        boxYaw(local(0.0f, 0.53f, -0.02f), 0.42f, 0.045f, 0.40f, yawDegrees, cushion);
+        for (const float lx : { -0.19f, 0.19f })
+            boxYaw(local(lx, 0.82f, 0.21f), 0.055f, 0.72f, 0.055f, yawDegrees, timber);
+        boxYaw(local(0.0f, 1.14f, 0.21f), 0.46f, 0.10f, 0.05f, yawDegrees, timber);
+        boxYaw(local(0.0f, 0.88f, 0.21f), 0.40f, 0.09f, 0.04f, yawDegrees, woodMid);
+        boxYaw(local(0.0f, 0.66f, 0.21f), 0.40f, 0.07f, 0.04f, yawDegrees, woodMid);
+    };
 
-    if(buildingKind=="forge"){drawInteriorCube({-3.0f,0.55f,-2.0f},2.0f,1.1f,1.3f,Color{65,57,50,255}); drawInteriorCube({-3.0f,1.2f,-2.0f},1.0f,0.35f,0.6f,ORANGE); drawInteriorCube({1.0f,0.52f,0.0f},2.4f,1.0f,1.0f,timber); drawInteriorCube({1.0f,1.08f,0.0f},0.25f,0.12f,0.25f,LIGHTGRAY);} else if(buildingKind=="hall"){drawInteriorCube({0.0f,0.62f,-1.6f},3.8f,1.2f,1.25f,timber); drawInteriorCube({-3.4f,1.45f,-2.7f},0.35f,2.5f,1.3f,DARKBROWN); drawInteriorCube({-3.4f,1.9f,-1.7f},0.35f,0.08f,1.3f,GOLD); drawInteriorCube({3.4f,1.45f,-2.7f},0.35f,2.5f,1.3f,DARKBROWN);} else if(buildingKind=="chapel"){drawInteriorCube({0.0f,0.42f,-2.7f},2.6f,0.8f,1.0f,Color{174,156,119,255}); drawInteriorCube({0.0f,1.2f,-2.7f},0.12f,1.0f,0.12f,GOLD); drawInteriorCube({0.0f,1.45f,-2.7f},0.5f,0.12f,0.12f,GOLD); DrawCandle({-1.0f,0.85f,-2.7f},0.12f,0.35f,8,Color{240,174,65,255}); DrawCandle({1.0f,0.85f,-2.7f},0.12f,0.35f,8,Color{240,174,65,255});} else{drawInteriorCube({0.0f,0.65f,-3.0f},6.6f,1.3f,0.8f,Color{105,67,42,255}); drawInteriorCube({-2.7f,0.35f,0.0f},1.5f,0.7f,1.3f,timber); drawInteriorCube({2.7f,0.35f,0.0f},1.5f,0.7f,1.3f,timber); drawInteriorCube({0.0f,0.34f,1.7f},2.0f,0.68f,1.1f,timber);}
+    // ---------- Pavimento: tavole di legno con giunti sfalsati ----------
+    box({ 0.0f, -0.16f, 0.0f }, 10.0f, 0.32f, 9.0f, Color{ 58, 40, 26, 255 });
+    const Color plankColors[4] = {
+        { 140, 98, 60, 255 }, { 128, 88, 52, 255 }, { 150, 108, 66, 255 }, { 118, 80, 48, 255 } };
+    for (int row = 0; row < 16; ++row) {
+        const float z = -4.5f + (row + 0.5f) * 0.5625f;
+        float x = -5.0f - (row % 3) * 0.8f;
+        int segment = 0;
+        while (x < 5.0f) {
+            const float length = 2.4f;
+            const float centerX = x + length * 0.5f;
+            if (centerX > -5.0f && centerX < 5.0f) {
+                box({ centerX, 0.015f, z }, length - 0.045f, 0.03f, 0.515f,
+                    plankColors[(row * 7 + segment * 3) % 4]);
+            }
+            x += length;
+            ++segment;
+        }
+    }
 
-    int interiorNpcIndex=0; for(const VillageNpc& npc:m_npcs){if(!npc.insideHome||npc.homeBuilding!=buildingIndex) continue; const Vector3 position{-2.6f+(interiorNpcIndex%2)*1.1f,0.0f,-0.5f+(interiorNpcIndex/2)*1.2f}; DrawResident(npc,position); ++interiorNpcIndex;}
+    // ---------- Pareti intonaco + timber ----------
+    box({ 0.0f, 1.5f, -4.35f }, 10.0f, 3.0f, 0.3f, plaster);
+    box({ -4.85f, 1.5f, 0.0f }, 0.3f, 3.0f, 9.0f, plasterWarm);
+    box({ 4.85f, 1.5f, 0.0f }, 0.3f, 3.0f, 9.0f, plasterWarm);
+    box({ -2.65f, 1.5f, 4.35f }, 4.7f, 3.0f, 0.3f, plaster, true);
+    box({ 2.65f, 1.5f, 4.35f }, 4.7f, 3.0f, 0.3f, plaster, true);
+    box({ 0.0f, 2.62f, 4.35f }, 1.1f, 0.76f, 0.3f, plaster, true); // sopra la porta
+    // Montanti e traversi nord
+    for (const float x : { -4.8f, -3.2f, -1.6f, 0.0f, 1.6f, 3.2f, 4.8f })
+        box({ x, 1.5f, -4.16f }, 0.18f, 3.0f, 0.09f, timber);
+    for (const float y : { 0.16f, 1.30f, 2.66f, 2.94f })
+        box({ 0.0f, y, -4.16f }, 10.0f, 0.16f, 0.09f, timber);
+    boxTilt({ -2.4f, 0.72f, -4.15f }, 0.13f, 1.55f, 0.07f, { 0.0f, 0.0f, 1.0f }, 42.0f, timber);
+    boxTilt({ 2.4f, 0.72f, -4.15f }, 0.13f, 1.55f, 0.07f, { 0.0f, 0.0f, 1.0f }, -42.0f, timber);
+    // Montanti e traversi ovest/est
+    for (const float z : { -4.3f, -2.9f, -1.45f, 0.0f, 1.45f, 2.9f, 4.3f }) {
+        box({ -4.66f, 1.5f, z }, 0.09f, 3.0f, 0.18f, timber);
+        box({ 4.66f, 1.5f, z }, 0.09f, 3.0f, 0.18f, timber);
+    }
+    for (const float y : { 0.16f, 1.30f, 2.66f, 2.94f }) {
+        box({ -4.66f, y, 0.0f }, 0.09f, 0.16f, 9.0f, timber);
+        box({ 4.66f, y, 0.0f }, 0.09f, 0.16f, 9.0f, timber);
+    }
+    boxTilt({ -4.65f, 0.72f, 2.18f }, 0.07f, 1.55f, 0.13f, { 1.0f, 0.0f, 0.0f }, -42.0f, timber);
+    boxTilt({ 4.65f, 0.72f, 2.18f }, 0.07f, 1.55f, 0.13f, { 1.0f, 0.0f, 0.0f }, 42.0f, timber);
+    // Parete sud (fadeable): montanti, traversi, telaio porta
+    for (const float x : { -4.8f, -3.2f, -1.6f, 1.6f, 3.2f, 4.8f })
+        box({ x, 1.5f, 4.16f }, 0.18f, 3.0f, 0.09f, timber, true);
+    for (const float y : { 0.16f, 2.66f, 2.94f }) {
+        box({ -2.65f, y, 4.16f }, 4.7f, 0.16f, 0.09f, timber, true);
+        box({ 2.65f, y, 4.16f }, 4.7f, 0.16f, 0.09f, timber, true);
+    }
+    box({ -0.60f, 1.12f, 4.22f }, 0.16f, 2.24f, 0.22f, timberDark, true);
+    box({ 0.60f, 1.12f, 4.22f }, 0.16f, 2.24f, 0.22f, timberDark, true);
+    box({ 0.0f, 2.30f, 4.22f }, 1.36f, 0.18f, 0.22f, timberDark, true);
+    box({ 0.0f, 0.035f, 4.32f }, 1.25f, 0.07f, 0.42f, stone); // soglia
+    // Porta aperta, appoggiata alla parete sud a est del varco
+    for (int i = 0; i < 4; ++i)
+        box({ 0.82f + i * 0.26f, 1.06f, 4.10f }, 0.24f, 2.12f, 0.06f,
+            i % 2 == 0 ? woodMid : timber, true);
+    box({ 1.21f, 1.72f, 4.05f }, 1.04f, 0.14f, 0.05f, timberDark, true);
+    box({ 1.21f, 0.42f, 4.05f }, 1.04f, 0.14f, 0.05f, timberDark, true);
+    cyl({ 0.72f, 1.05f, 4.02f }, { 0.72f, 1.05f, 3.94f }, 0.045f, 0.045f, iron, 8);
 
-    for(const auto& chest:m_chests){if(chest.buildingIndex!=buildingIndex) continue; Color chestColor=chest.looted?Color{100,80,60,255}:Color{180,120,40,255}; drawInteriorCube({chest.position.x,chest.position.y+0.3f,chest.position.z},0.8f,0.6f,0.6f,chestColor); drawInteriorCube({chest.position.x,chest.position.y+0.3f,chest.position.z+0.31f},0.2f,0.2f,0.05f,GOLD);}
+    // ---------- Finestre con luce ----------
+    const Color paneDay{ 214, 226, 216, 255 };
+    const auto windowNorth = [&](float centerX, bool stained) {
+        const float y = 1.98f;
+        box({ centerX, y, -4.19f }, 0.96f, 1.06f, 0.05f,
+            stained ? Color{ 146, 74, 96, 255 } : paneDay);
+        if (stained) {
+            box({ centerX - 0.24f, y + 0.26f, -4.16f }, 0.42f, 0.46f, 0.03f, Color{ 74, 96, 160, 255 });
+            box({ centerX + 0.24f, y - 0.26f, -4.16f }, 0.42f, 0.46f, 0.03f, Color{ 196, 150, 62, 255 });
+            box({ centerX + 0.24f, y + 0.26f, -4.16f }, 0.42f, 0.46f, 0.03f, Color{ 92, 140, 96, 255 });
+        }
+        box({ centerX - 0.53f, y, -4.14f }, 0.10f, 1.18f, 0.10f, timberDark);
+        box({ centerX + 0.53f, y, -4.14f }, 0.10f, 1.18f, 0.10f, timberDark);
+        box({ centerX, y + 0.59f, -4.14f }, 1.16f, 0.10f, 0.10f, timberDark);
+        box({ centerX, y - 0.59f, -4.10f }, 1.24f, 0.08f, 0.18f, woodMid); // davanzale
+        box({ centerX, y, -4.15f }, 0.055f, 1.06f, 0.06f, timberDark);
+        box({ centerX, y, -4.15f }, 0.96f, 0.055f, 0.06f, timberDark);
+        // Pozza di luce calda sul pavimento (alpha chiaro, mai quad neri)
+        BeginBlendMode(BLEND_ALPHA);
+        rlDisableDepthMask();
+        DrawLitBoxYaw({ centerX + 0.25f, 0.045f, -3.15f }, 1.05f, 0.012f, 1.7f, 8.0f,
+                      Fade(Color{ 255, 226, 160, 255 }, 0.20f));
+        rlEnableDepthMask();
+        EndBlendMode();
+    };
+    const auto windowSide = [&](float sideX, float centerZ) {
+        const float y = 1.98f;
+        const float innerX = sideX > 0.0f ? 4.69f : -4.69f;
+        const float frameX = sideX > 0.0f ? 4.64f : -4.64f;
+        box({ innerX, y, centerZ }, 0.05f, 1.06f, 0.96f, paneDay);
+        box({ frameX, y, centerZ - 0.53f }, 0.10f, 1.18f, 0.10f, timberDark);
+        box({ frameX, y, centerZ + 0.53f }, 0.10f, 1.18f, 0.10f, timberDark);
+        box({ frameX, y + 0.59f, centerZ }, 0.10f, 0.10f, 1.16f, timberDark);
+        box({ frameX, y - 0.59f, centerZ }, 0.18f, 0.08f, 1.24f, woodMid);
+        box({ frameX, y, centerZ }, 0.06f, 1.06f, 0.055f, timberDark);
+        box({ frameX, y, centerZ }, 0.06f, 0.055f, 0.96f, timberDark);
+    };
+    windowNorth(0.9f, isChapel);
+    windowNorth(3.9f, isChapel);
+    windowSide(-1.0f, 0.72f);
+    windowSide(1.0f, -0.55f);
 
+    // Evidenziazione cella sotto il mouse (sottile, sopra tavole/tappeto)
+    if (std::fabs(hoverRay.direction.y) > 0.0001f) {
+        const float floorDistance = -hoverRay.position.y / hoverRay.direction.y;
+        if (floorDistance > 0.0f) {
+            const float hitX = hoverRay.position.x + hoverRay.direction.x * floorDistance;
+            const float hitZ = hoverRay.position.z + hoverRay.direction.z * floorDistance;
+            const int cellX = static_cast<int>(std::floor(hitX + 5.0f));
+            const int cellZ = static_cast<int>(std::floor(hitZ + 4.5f));
+            if (cellX >= 0 && cellX < 10 && cellZ >= 0 && cellZ < 9) {
+                BeginBlendMode(BLEND_ALPHA);
+                rlDisableDepthMask();
+                DrawLitCube({ -4.5f + cellX, 0.055f, -4.0f + cellZ }, 0.92f, 0.015f, 0.92f,
+                            Fade(Color{ 255, 214, 120, 255 }, 0.35f));
+                rlEnableDepthMask();
+                EndBlendMode();
+            }
+        }
+    }
+
+    // ---------- Camino sulla parete ovest (abitazioni e sala) ----------
+    const auto fireplaceWest = [&](float centerZ) {
+        // Corpo in pietra a blocchi, bocca rivolta a est (+x)
+        box({ -4.42f, 1.20f, centerZ }, 0.72f, 2.40f, 1.95f, stoneDark);
+        for (int row = 0; row < 5; ++row) {
+            const float y = 0.24f + row * 0.48f;
+            for (int col = 0; col < 3; ++col) {
+                const float z = centerZ - 0.62f + col * 0.62f + (row % 2 == 0 ? 0.0f : 0.18f);
+                if (row < 2 && col == 1) continue; // bocca del fuoco
+                box({ -4.04f, y, z }, 0.10f, 0.42f, 0.56f,
+                    (row + col) % 2 == 0 ? stone : Color{ 116, 106, 94, 255 });
+            }
+        }
+        box({ -4.30f, 0.42f, centerZ }, 0.55f, 0.84f, 0.78f, Color{ 52, 42, 36, 255 }); // interno annerito
+        box({ -4.02f, 0.045f, centerZ }, 0.80f, 0.09f, 2.05f, stone); // pedana focolare
+        box({ -3.98f, 1.02f, centerZ }, 0.34f, 0.14f, 2.15f, timberDark); // mensola
+        box({ -4.48f, 2.62f, centerZ }, 0.55f, 0.55f, 1.35f, stoneDark); // canna fumaria
+        box({ -4.55f, 2.95f, centerZ }, 0.42f, 0.25f, 1.0f, stone);
+        // Legna e braci, fiamma bassa attaccata ai ceppi
+        cyl({ -4.28f, 0.14f, centerZ - 0.26f }, { -4.02f, 0.20f, centerZ + 0.24f }, 0.065f, 0.06f, timberDark, 8);
+        cyl({ -4.30f, 0.15f, centerZ + 0.24f }, { -4.04f, 0.22f, centerZ - 0.22f }, 0.06f, 0.055f, timber, 8);
+        cyl({ -4.34f, 0.26f, centerZ - 0.05f }, { -4.08f, 0.30f, centerZ + 0.10f }, 0.05f, 0.045f, woodMid, 8);
+        ellipsoid({ -4.16f, 0.13f, centerZ - 0.14f }, 0.10f, 0.045f, 0.09f, Color{ 238, 96, 30, 255 });
+        ellipsoid({ -4.14f, 0.13f, centerZ + 0.16f }, 0.09f, 0.04f, 0.08f, Color{ 250, 140, 44, 255 });
+        flame({ -4.16f, 0.24f, centerZ }, 1.15f, 0.0f);
+        // Pentola appesa di lato, attizzatoio, oggetti sulla mensola
+        cyl({ -3.98f, 0.78f, centerZ + 0.52f }, { -3.98f, 0.52f, centerZ + 0.52f }, 0.012f, 0.012f, iron, 6);
+        ellipsoid({ -3.98f, 0.40f, centerZ + 0.52f }, 0.15f, 0.13f, 0.15f, iron);
+        cyl({ -3.92f, 0.02f, centerZ - 0.78f }, { -4.02f, 0.85f, centerZ - 0.70f }, 0.016f, 0.016f, iron, 6);
+        candle({ -3.98f, 1.09f, centerZ - 0.82f }, 0.16f, 1.7f);
+        cyl({ -3.98f, 1.09f, centerZ + 0.78f }, { -3.98f, 1.30f, centerZ + 0.78f }, 0.075f, 0.055f,
+            Color{ 150, 96, 64, 255 }, 10); // brocca
+        box({ -3.98f, 1.16f, centerZ + 0.05f }, 0.16f, 0.14f, 0.30f, clothRed); // scatola
+        // Erbe appese accanto alla mensola
+        for (const float dz : { -0.55f, 0.55f }) {
+            cyl({ -4.02f, 1.62f, centerZ + dz }, { -4.02f, 1.42f, centerZ + dz }, 0.008f, 0.008f, timberDark, 5);
+            DrawCylinder({ -4.02f, 1.16f, centerZ + dz }, 0.02f, 0.085f, 0.26f, 7,
+                         Color{ 92, 118, 62, 255 });
+        }
+    };
+
+    // ---------- Credenza sulla parete nord ----------
+    const auto credenzaNorth = [&](float centerX, float width) {
+        const float z = -3.98f;
+        box({ centerX, 0.52f, z }, width, 0.88f, 0.58f, woodMid);
+        box({ centerX, 1.00f, z }, width + 0.12f, 0.08f, 0.68f, timberDark);
+        box({ centerX, 0.10f, z + 0.02f }, width - 0.1f, 0.12f, 0.52f, timber);
+        for (const float dx : { -width * 0.25f, width * 0.25f }) {
+            box({ centerX + dx, 0.50f, z + 0.30f }, width * 0.42f, 0.68f, 0.035f, timber);
+            box({ centerX + dx, 0.50f, z + 0.325f }, width * 0.32f, 0.54f, 0.02f, woodLight);
+        }
+        ellipsoid({ centerX - 0.07f, 0.52f, z + 0.36f }, 0.035f, 0.035f, 0.035f, brass);
+        ellipsoid({ centerX + 0.07f, 0.52f, z + 0.36f }, 0.035f, 0.035f, 0.035f, brass);
+        // Mensola sopra con piatti e vasi
+        box({ centerX, 1.62f, -4.05f }, width * 0.9f, 0.06f, 0.30f, timberDark);
+        for (int i = 0; i < 3; ++i) {
+            const float px = centerX - width * 0.32f + i * width * 0.20f;
+            cyl({ px, 1.78f, -4.10f }, { px, 1.80f, -4.02f }, 0.13f, 0.13f, clothCream, 14);
+        }
+        cyl({ centerX + width * 0.34f, 1.65f, -4.05f }, { centerX + width * 0.34f, 1.88f, -4.05f },
+            0.085f, 0.06f, Color{ 104, 128, 112, 255 }, 10);
+        // Sul piano: candela, libri, ciotola
+        candle({ centerX - width * 0.38f, 1.04f, z + 0.10f }, 0.20f, 3.1f);
+        boxYaw({ centerX + width * 0.18f, 1.08f, z + 0.05f }, 0.34f, 0.07f, 0.25f, 12.0f, clothRed);
+        boxYaw({ centerX + width * 0.18f, 1.15f, z + 0.05f }, 0.30f, 0.06f, 0.22f, -6.0f,
+               Color{ 62, 84, 104, 255 });
+        cyl({ centerX + width * 0.40f, 1.04f, z + 0.08f }, { centerX + width * 0.40f, 1.12f, z + 0.08f },
+            0.07f, 0.13f, Color{ 150, 96, 64, 255 }, 12);
+    };
+
+    // ---------- Tavolo con sedie e apparecchiatura ----------
+    const auto tableSet = [&](Vector3 center, float width, float depth, Color runner, int chairCount) {
+        for (int i = 0; i < 3; ++i) {
+            const float dz = -depth / 3.0f + i * depth / 3.0f;
+            box({ center.x, 0.76f, center.z + dz }, width, 0.07f, depth / 3.0f - 0.025f,
+                i == 1 ? woodLight : woodMid);
+        }
+        for (const float dx : { -width * 0.5f + 0.14f, width * 0.5f - 0.14f })
+            for (const float dz : { -depth * 0.5f + 0.12f, depth * 0.5f - 0.12f })
+                box({ center.x + dx, 0.37f, center.z + dz }, 0.11f, 0.74f, 0.11f, timber);
+        box({ center.x, 0.18f, center.z - depth * 0.5f + 0.12f }, width - 0.3f, 0.07f, 0.06f, timber);
+        box({ center.x, 0.18f, center.z + depth * 0.5f - 0.12f }, width - 0.3f, 0.07f, 0.06f, timber);
+        box({ center.x, 0.805f, center.z }, width * 0.82f, 0.025f, depth * 0.42f, runner);
+        // Piatti, boccali, pane, candela centrale
+        for (const float dx : { -width * 0.30f, width * 0.30f }) {
+            for (const float dz : { -depth * 0.30f, depth * 0.30f }) {
+                cyl({ center.x + dx, 0.795f, center.z + dz }, { center.x + dx, 0.82f, center.z + dz },
+                    0.13f, 0.105f, clothCream, 14);
+            }
+            cyl({ center.x + dx + 0.22f, 0.795f, center.z - depth * 0.30f },
+                { center.x + dx + 0.22f, 0.905f, center.z - depth * 0.30f }, 0.05f, 0.045f, woodMid, 9);
+        }
+        ellipsoid({ center.x - width * 0.12f, 0.86f, center.z }, 0.19f, 0.085f, 0.11f,
+                  Color{ 196, 144, 82, 255 }); // pagnotta
+        candle({ center.x + width * 0.14f, 0.82f, center.z }, 0.17f, 5.3f);
+        if (chairCount >= 2) {
+            chair({ center.x - width * 0.28f, 0.0f, center.z - depth * 0.5f - 0.34f }, 180.0f, clothRed);
+            chair({ center.x + width * 0.28f, 0.0f, center.z + depth * 0.5f + 0.34f }, 0.0f, clothRed);
+        }
+        if (chairCount >= 4) {
+            chair({ center.x + width * 0.28f, 0.0f, center.z - depth * 0.5f - 0.34f }, 180.0f,
+                  Color{ 74, 96, 84, 255 });
+            chair({ center.x - width * 0.28f, 0.0f, center.z + depth * 0.5f + 0.34f }, 0.0f,
+                  Color{ 74, 96, 84, 255 });
+        }
+        if (chairCount >= 6) {
+            chair({ center.x - width * 0.5f - 0.36f, 0.0f, center.z }, 90.0f, clothRed);
+            chair({ center.x + width * 0.5f + 0.36f, 0.0f, center.z }, -90.0f, clothRed);
+        }
+    };
+
+    const auto rug = [&](Vector3 center, float width, float depth, Color main, Color border) {
+        box({ center.x, 0.038f, center.z }, width, 0.022f, depth, border);
+        box({ center.x, 0.048f, center.z }, width - 0.36f, 0.022f, depth - 0.36f, main);
+        box({ center.x, 0.056f, center.z }, width - 0.72f, 0.018f, depth - 0.72f, border);
+        for (int i = -1; i <= 1; ++i)
+            boxYaw({ center.x + i * width * 0.28f, 0.066f, center.z }, 0.34f, 0.014f, 0.34f, 45.0f,
+                   Color{ 216, 178, 106, 255 });
+        for (const float dx : { -width * 0.5f + 0.18f, width * 0.5f - 0.18f })
+            for (int i = 0; i < 5; ++i)
+                box({ center.x + dx, 0.045f, center.z - depth * 0.5f + 0.3f + i * (depth - 0.6f) / 4.0f },
+                    0.09f, 0.016f, 0.09f, Color{ 216, 178, 106, 255 });
+    };
+
+    if (isForge) {
+        // Forgia in pietra nell'angolo nord-ovest, fiamma bassa sui carboni
+        box({ -3.60f, 0.55f, -3.62f }, 2.15f, 1.10f, 1.35f, stoneDark);
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col)
+                box({ -4.28f + col * 0.68f, 0.22f + row * 0.36f, -2.92f }, 0.62f, 0.32f, 0.08f,
+                    (row + col) % 2 == 0 ? stone : Color{ 116, 106, 94, 255 });
+        box({ -3.60f, 1.16f, -3.62f }, 1.55f, 0.14f, 1.05f, Color{ 52, 42, 36, 255 });
+        ellipsoid({ -3.85f, 1.24f, -3.70f }, 0.34f, 0.09f, 0.28f, Color{ 238, 96, 30, 255 });
+        ellipsoid({ -3.35f, 1.24f, -3.50f }, 0.30f, 0.08f, 0.25f, Color{ 250, 140, 44, 255 });
+        flame({ -3.62f, 1.28f, -3.60f }, 1.05f, 0.8f);
+        boxTilt({ -3.60f, 1.95f, -3.80f }, 1.70f, 1.05f, 0.95f, { 1.0f, 0.0f, 0.0f }, 18.0f, stoneDark);
+        box({ -3.60f, 2.72f, -4.02f }, 0.72f, 0.62f, 0.55f, stone);
+        // Mantice di lato
+        boxYaw({ -2.28f, 0.72f, -3.75f }, 0.55f, 0.42f, 0.30f, -18.0f, Color{ 146, 104, 70, 255 });
+        cyl({ -2.45f, 0.72f, -3.70f }, { -2.85f, 0.85f, -3.62f }, 0.035f, 0.02f, iron, 7);
+        // Banco da lavoro con attrezzi e lama
+        box({ 1.0f, 0.82f, 0.0f }, 2.4f, 0.12f, 1.0f, woodMid);
+        for (const float dx : { -1.05f, 1.05f })
+            for (const float dz : { -0.38f, 0.38f })
+                box({ 1.0f + dx, 0.40f, dz }, 0.13f, 0.80f, 0.13f, timber);
+        box({ 1.0f, 0.25f, 0.0f }, 2.1f, 0.08f, 0.75f, timber);
+        boxYaw({ 0.45f, 0.92f, -0.12f }, 0.85f, 0.035f, 0.09f, 14.0f, Color{ 186, 190, 196, 255 });
+        boxYaw({ 0.02f, 0.92f, -0.22f }, 0.20f, 0.045f, 0.05f, 14.0f, timberDark);
+        cyl({ 1.55f, 0.90f, 0.22f }, { 1.85f, 0.90f, 0.30f }, 0.028f, 0.028f, timber, 7);
+        box({ 1.92f, 0.94f, 0.32f }, 0.20f, 0.11f, 0.11f, iron);
+        candle({ 2.02f, 0.88f, -0.32f }, 0.15f, 2.2f);
+        // Incudine su ceppo
+        cyl({ 2.90f, 0.0f, -1.0f }, { 2.90f, 0.42f, -1.0f }, 0.30f, 0.27f, timber, 12);
+        box({ 2.90f, 0.56f, -1.0f }, 0.62f, 0.20f, 0.26f, iron);
+        box({ 3.28f, 0.58f, -1.0f }, 0.22f, 0.12f, 0.16f, Color{ 92, 92, 98, 255 });
+        box({ 2.90f, 0.42f, -1.0f }, 0.30f, 0.12f, 0.22f, iron);
+        // Rastrelliera armi a nord, cesta carbone, barile, sgabello
+        box({ 1.90f, 1.05f, -4.02f }, 2.6f, 0.10f, 0.30f, timberDark);
+        box({ 1.90f, 0.28f, -4.02f }, 2.6f, 0.10f, 0.30f, timberDark);
+        for (int i = 0; i < 4; ++i) {
+            const float x = 0.95f + i * 0.62f;
+            boxTilt({ x, 0.78f, -3.94f }, 0.055f, 1.05f, 0.035f, { 1.0f, 0.0f, 0.0f }, -10.0f,
+                    Color{ 186, 190, 196, 255 });
+            box({ x, 0.42f, -3.88f }, 0.20f, 0.045f, 0.05f, brass);
+        }
+        basket({ -3.92f, 0.0f, -1.95f }, 0.36f, 0.46f, 2);
+        barrel({ 4.22f, 0.0f, 1.88f });
+        cyl({ -0.85f, 0.0f, 0.85f }, { -0.85f, 0.46f, 0.85f }, 0.26f, 0.24f, timber, 11);
+        rug({ 0.4f, 0.0f, 1.15f }, 3.4f, 2.0f, Color{ 92, 78, 66, 255 }, Color{ 70, 58, 48, 255 });
+    } else if (isHall) {
+        fireplaceWest(-2.2f);
+        rug({ 0.0f, 0.0f, -0.55f }, 5.6f, 4.4f, clothRed, Color{ 92, 52, 44, 255 });
+        tableSet({ 0.0f, 0.0f, -1.6f }, 3.6f, 1.25f, Color{ 104, 52, 58, 255 }, 6);
+        credenzaNorth(-3.30f, 2.1f);
+        // Stendardi a nord e candelabri
+        for (const float x : { -0.85f, 2.35f }) {
+            cyl({ x - 0.42f, 2.62f, -4.08f }, { x + 0.42f, 2.62f, -4.08f }, 0.025f, 0.025f, timberDark, 7);
+            box({ x, 1.95f, -4.10f }, 0.72f, 1.28f, 0.04f, x < 0.0f ? clothRed : Color{ 54, 74, 104, 255 });
+            boxTilt({ x, 2.02f, -4.06f }, 0.34f, 0.34f, 0.03f, { 0.0f, 0.0f, 1.0f }, 45.0f, Color{ 216, 178, 106, 255 });
+            boxTilt({ x, 1.22f, -4.10f }, 0.50f, 0.34f, 0.04f, { 0.0f, 0.0f, 1.0f }, 45.0f,
+                    x < 0.0f ? clothRed : Color{ 54, 74, 104, 255 });
+        }
+        for (const float x : { -3.35f, 3.35f }) {
+            cyl({ x, 0.0f, -0.10f }, { x, 1.35f, -0.10f }, 0.035f, 0.028f, iron, 8);
+            cyl({ x, 0.0f, -0.10f }, { x, 0.06f, -0.10f }, 0.20f, 0.14f, iron, 10);
+            candle({ x, 1.35f, -0.10f }, 0.18f, x);
+            candle({ x - 0.20f, 1.22f, -0.10f }, 0.14f, x + 1.0f);
+            candle({ x + 0.20f, 1.22f, -0.10f }, 0.14f, x + 2.0f);
+            cyl({ x - 0.20f, 1.22f, -0.10f }, { x + 0.20f, 1.22f, -0.10f }, 0.018f, 0.018f, iron, 6);
+        }
+        basket({ -3.92f, 0.0f, -0.58f }, 0.36f, 0.46f, 0);
+        barrel({ 4.22f, 0.0f, 1.88f });
+        basket({ 3.95f, 0.0f, 2.95f }, 0.37f, 0.48f, 1);
+    } else if (isChapel) {
+        rug({ 0.0f, 0.0f, 0.35f }, 2.2f, 6.4f, Color{ 96, 44, 52, 255 }, Color{ 70, 40, 48, 255 });
+        // Altare con tovaglia, croce e candele basse attaccate allo stoppino
+        box({ 0.0f, 0.42f, -2.85f }, 2.6f, 0.84f, 1.0f, stone);
+        box({ 0.0f, 0.88f, -2.85f }, 2.78f, 0.09f, 1.14f, clothCream);
+        box({ 0.0f, 0.62f, -2.32f }, 1.7f, 0.52f, 0.04f, clothRed);
+        boxTilt({ 0.0f, 0.62f, -2.29f }, 0.30f, 0.30f, 0.03f, { 0.0f, 0.0f, 1.0f }, 45.0f, Color{ 216, 178, 106, 255 });
+        box({ 0.0f, 1.28f, -3.05f }, 0.09f, 0.72f, 0.09f, brass);
+        box({ 0.0f, 1.42f, -3.05f }, 0.44f, 0.09f, 0.09f, brass);
+        box({ 0.0f, 0.96f, -3.05f }, 0.34f, 0.08f, 0.24f, timberDark);
+        candle({ -1.0f, 0.93f, -2.85f }, 0.30f, 0.4f);
+        candle({ 1.0f, 0.93f, -2.85f }, 0.30f, 2.9f);
+        boxYaw({ -0.45f, 0.97f, -2.62f }, 0.42f, 0.07f, 0.30f, 10.0f, Color{ 84, 52, 44, 255 });
+        // Panche ai lati della navata
+        for (const float sideX : { -2.7f, 2.7f }) {
+            for (const float pewZ : { 0.55f, 1.75f }) {
+                box({ sideX, 0.46f, pewZ }, 2.0f, 0.08f, 0.48f, woodMid);
+                box({ sideX, 0.82f, pewZ + 0.28f }, 2.0f, 0.52f, 0.07f, timber);
+                box({ sideX, 1.10f, pewZ + 0.28f }, 2.05f, 0.09f, 0.10f, timberDark);
+                for (const float dx : { -0.9f, 0.9f }) {
+                    box({ sideX + dx, 0.42f, pewZ }, 0.09f, 0.84f, 0.62f, timber);
+                    ellipsoid({ sideX + dx, 1.20f, pewZ + 0.28f }, 0.07f, 0.07f, 0.07f, woodLight);
+                }
+                box({ sideX, 0.52f, pewZ - 0.02f }, 1.8f, 0.045f, 0.38f, Color{ 96, 44, 52, 255 });
+            }
+        }
+        // Candelieri alti ai lati dell'altare, cesta offerte, arazzo
+        for (const float x : { -1.85f, 1.85f }) {
+            cyl({ x, 0.0f, -2.85f }, { x, 1.15f, -2.85f }, 0.032f, 0.026f, brass, 8);
+            cyl({ x, 0.0f, -2.85f }, { x, 0.06f, -2.85f }, 0.19f, 0.13f, brass, 10);
+            candle({ x, 1.15f, -2.85f }, 0.22f, x * 2.0f);
+        }
+        basket({ 3.95f, 0.0f, 2.95f }, 0.37f, 0.48f, 1);
+        box({ -2.45f, 2.0f, -4.11f }, 1.05f, 1.35f, 0.04f, Color{ 84, 60, 96, 255 });
+        boxTilt({ -2.45f, 2.05f, -4.07f }, 0.38f, 0.38f, 0.03f, { 0.0f, 0.0f, 1.0f }, 45.0f, Color{ 216, 178, 106, 255 });
+    } else {
+        // ---------- Abitazione: camino, credenza, letto, tavolo ----------
+        fireplaceWest(-2.2f);
+        rug({ 0.1f, 0.0f, 0.75f }, 4.5f, 3.1f, clothRed, Color{ 92, 52, 44, 255 });
+        box({ 0.0f, 0.04f, 3.35f }, 1.5f, 0.025f, 1.15f, Color{ 104, 76, 52, 255 }); // passatoia porta
+        credenzaNorth(-1.4f, 2.4f);
+        // Arazzo a nord-ovest
+        cyl({ -4.12f, 2.72f, -4.08f }, { -2.98f, 2.72f, -4.08f }, 0.024f, 0.024f, timberDark, 7);
+        box({ -3.55f, 2.02f, -4.11f }, 1.02f, 1.34f, 0.04f, Color{ 74, 92, 78, 255 });
+        box({ -3.55f, 2.02f, -4.08f }, 0.84f, 1.16f, 0.03f, Color{ 128, 74, 52, 255 });
+        boxTilt({ -3.55f, 2.08f, -4.05f }, 0.36f, 0.36f, 0.03f, { 0.0f, 0.0f, 1.0f }, 45.0f, Color{ 216, 178, 106, 255 });
+
+        // Letto nord-est: testiera, materasso, coperta con risvolto, cuscino
+        const Color blanket = buildingKind == "inn" ? Color{ 62, 92, 104, 255 }
+            : buildingKind == "townhouse" ? Color{ 96, 58, 104, 255 } : clothRed;
+        box({ 3.55f, 0.30f, -3.12f }, 1.55f, 0.34f, 2.30f, timber);
+        box({ 3.55f, 0.72f, -4.22f }, 1.60f, 1.15f, 0.10f, timberDark);
+        box({ 3.55f, 0.55f, -2.02f }, 1.60f, 0.72f, 0.10f, timberDark);
+        for (const float dx : { -0.76f, 0.76f }) {
+            cyl({ 3.55f + dx, 0.0f, -4.22f }, { 3.55f + dx, 1.38f, -4.22f }, 0.055f, 0.05f, timberDark, 8);
+            ellipsoid({ 3.55f + dx, 1.44f, -4.22f }, 0.075f, 0.075f, 0.075f, woodLight);
+            cyl({ 3.55f + dx, 0.0f, -2.02f }, { 3.55f + dx, 0.98f, -2.02f }, 0.055f, 0.05f, timberDark, 8);
+            ellipsoid({ 3.55f + dx, 1.03f, -2.02f }, 0.07f, 0.07f, 0.07f, woodLight);
+        }
+        box({ 3.55f, 0.55f, -3.12f }, 1.42f, 0.22f, 2.16f, clothCream); // materasso
+        box({ 3.55f, 0.66f, -2.72f }, 1.50f, 0.13f, 1.42f, blanket); // coperta
+        box({ 3.55f, 0.70f, -3.36f }, 1.50f, 0.10f, 0.30f, Color{ 216, 178, 106, 255 }); // risvolto
+        box({ 2.82f, 0.48f, -2.72f }, 0.06f, 0.42f, 1.42f, blanket); // drappo laterale
+        box({ 4.28f, 0.48f, -2.72f }, 0.06f, 0.42f, 1.42f, blanket);
+        ellipsoid({ 3.55f, 0.72f, -3.92f }, 0.46f, 0.13f, 0.28f, Color{ 240, 230, 210, 255 }); // cuscino
+        rug({ 2.15f, 0.0f, -3.0f }, 0.95f, 2.1f, Color{ 74, 92, 78, 255 }, Color{ 56, 70, 58, 255 });
+
+        tableSet({ 0.35f, 0.0f, 0.95f }, 2.0f, 1.1f, Color{ 104, 52, 58, 255 }, 4);
+        basket({ -3.92f, 0.0f, -0.58f }, 0.36f, 0.46f, 0); // legna
+        basket({ 3.95f, 0.0f, 2.95f }, 0.37f, 0.48f, 1); // mele
+        barrel({ 4.22f, 0.0f, 1.88f });
+        candle({ 4.22f, 0.92f, 1.88f }, 0.14f, 4.4f);
+        // Scudo decorativo a est, mensolina con pianta a ovest
+        box({ 4.62f, 1.95f, 1.25f }, 0.07f, 0.92f, 0.70f, Color{ 74, 96, 120, 255 });
+        box({ 4.57f, 1.95f, 1.25f }, 0.04f, 0.92f, 0.16f, Color{ 216, 178, 106, 255 });
+        box({ 4.57f, 1.95f, 1.25f }, 0.04f, 0.16f, 0.70f, Color{ 216, 178, 106, 255 });
+        ellipsoid({ 4.54f, 1.95f, 1.25f }, 0.06f, 0.11f, 0.11f, iron);
+        box({ -4.52f, 1.28f, 0.72f }, 0.30f, 0.05f, 0.80f, timberDark);
+        cyl({ -4.52f, 1.31f, 0.55f }, { -4.52f, 1.48f, 0.55f }, 0.09f, 0.07f,
+            Color{ 150, 96, 64, 255 }, 10);
+        ellipsoid({ -4.52f, 1.58f, 0.55f }, 0.13f, 0.11f, 0.13f, Color{ 92, 128, 70, 255 });
+        candle({ -4.52f, 1.31f, 0.95f }, 0.13f, 6.1f);
+    }
+
+    // Abitanti (posizioni e interazioni invariate)
+    int interiorNpcIndex = 0;
+    for (const VillageNpc& npc : m_npcs) {
+        if (!npc.insideHome || npc.homeBuilding != buildingIndex) continue;
+        const Vector3 position{ -2.6f + (interiorNpcIndex % 2) * 1.1f, 0.0f,
+                                -0.5f + (interiorNpcIndex / 2) * 1.2f };
+        DrawResident(npc, position);
+        ++interiorNpcIndex;
+    }
+
+    // Casse: assi, coperchio (aperto se saccheggiata), fasce e serratura
+    for (const auto& chest : m_chests) {
+        if (chest.buildingIndex != buildingIndex) continue;
+        const Vector3 p = chest.position;
+        const Color chestWood = chest.looted ? Color{ 112, 86, 60, 255 } : Color{ 138, 94, 54, 255 };
+        box({ p.x, p.y + 0.27f, p.z }, 0.82f, 0.54f, 0.62f, chestWood);
+        box({ p.x, p.y + 0.10f, p.z + 0.325f }, 0.84f, 0.07f, 0.03f, timberDark);
+        box({ p.x, p.y + 0.44f, p.z + 0.325f }, 0.84f, 0.07f, 0.03f, timberDark);
+        if (chest.looted) {
+            boxTilt({ p.x, p.y + 0.78f, p.z - 0.38f }, 0.86f, 0.13f, 0.66f,
+                    { 1.0f, 0.0f, 0.0f }, -52.0f, chestWood);
+            box({ p.x, p.y + 0.52f, p.z }, 0.70f, 0.05f, 0.50f, Color{ 52, 40, 30, 255 });
+        } else {
+            box({ p.x, p.y + 0.60f, p.z }, 0.88f, 0.13f, 0.68f, chestWood);
+            box({ p.x, p.y + 0.70f, p.z }, 0.72f, 0.08f, 0.52f, woodLight);
+        }
+        for (const float dx : { -0.28f, 0.28f }) {
+            box({ p.x + dx, p.y + 0.34f, p.z + 0.325f }, 0.09f, 0.62f, 0.035f, iron);
+            box({ p.x + dx, p.y + 0.34f, p.z - 0.325f }, 0.09f, 0.62f, 0.035f, iron);
+        }
+        box({ p.x, p.y + 0.42f, p.z + 0.35f }, 0.16f, 0.20f, 0.05f, brass);
+        ellipsoid({ p.x, p.y + 0.40f, p.z + 0.39f }, 0.035f, 0.045f, 0.03f, timberDark);
+    }
 }
-// Lanterne vere dei villaggi: istanze lantern_post gia' piazzate dal
-// seed. La testa della lanterna nel modello sta a ~1.95 m con un
-// braccio laterale: la luce va li', non alla base del palo.
-std::vector<Vector3> Village::LanternPositions(const World& world, Vector3 near,
+
+// Bracieri veri dei villaggi: base della fiamma dentro la coppa,
+// stessa quota disegnata in Render (kBrazierFlameBaseY). La luce
+// dinamica nasce li', attaccata alla coppa, non volante sopra.
+std::vector<Vector3> Village::BrazierPositions(const World& world, Vector3 near,
                                                float maxDistance) const {
     std::vector<Vector3> out;
     for (const Instance& instance : m_instances) {
-        if (instance.asset != "village/props/lantern_post.glb") continue;
+        if (instance.asset != kBrazierAsset) continue;
         const float x = instance.center.x + instance.position.x;
         const float z = instance.center.z + instance.position.z;
         const float dx = x - near.x, dz = z - near.z;
         if (dx * dx + dz * dz > maxDistance * maxDistance) continue;
-        const float yaw = instance.yawDegrees * 3.14159265f / 180.0f;
-        const float arm = 0.36f * instance.scale;
-        out.push_back({ x + std::cos(yaw) * arm,
-                        world.GetHeightAt(x, z) + 1.95f * instance.scale,
-                        z - std::sin(yaw) * arm });
+        out.push_back({ x, world.GetHeightAt(x, z) + kBrazierFlameBaseY, z });
     }
     return out;
 }
 
-// Luci interne vere: bocca della forgia e candele della cappella,
-// stesse coordinate usate da RenderInterior.
+// Porte dei villaggi per la rete stradale esterna: centro e punto
+// subito fuori dal varco (2 m oltre le mura, in asse con la porta).
+// La strada esterna arriva li' e si ferma; dentro continua la
+// strada maestra interna fino alla stessa soglia.
+std::vector<std::pair<Vector3, Vector3>> Village::VillageGates() const {
+    std::vector<std::pair<Vector3, Vector3>> out;
+    out.reserve(m_plans.size());
+    for (const VillagePlan& plan : m_plans) {
+        const Vector2 gate = RotateLocal(0.0f, kWallHalf + 2.0f,
+                                         plan.yawDegrees);
+        out.emplace_back(plan.center,
+                         Vector3{ plan.center.x + gate.x, plan.center.y,
+                                  plan.center.z + gate.y });
+    }
+    return out;
+}
+
+// Luci interne vere, stesse coordinate di RenderInterior: fuoco del
+// camino/forgia (basso, attaccato a ceppi/carboni) e candele principali.
 std::vector<Vector3> Village::InteriorLightPositions(int buildingIndex) const {
     const std::string kind = BuildingKind(buildingIndex);
-    if (kind == "forge") return { { -3.0f, 1.35f, -2.0f } };
-    if (kind == "chapel") return { { -1.0f, 1.15f, -2.7f }, { 1.0f, 1.15f, -2.7f } };
-    return {};
+    if (kind == "forge") return { { -3.62f, 1.55f, -3.60f }, { 2.02f, 1.25f, -0.32f } };
+    if (kind == "chapel") return { { -1.0f, 1.45f, -2.85f }, { 1.0f, 1.45f, -2.85f },
+                                   { -1.85f, 1.55f, -2.85f }, { 1.85f, 1.55f, -2.85f } };
+    if (kind == "hall") return { { -3.95f, 0.75f, -2.2f }, { 0.0f, 1.25f, -1.6f },
+                                 { -3.35f, 1.70f, -0.10f }, { 3.35f, 1.70f, -0.10f } };
+    // Abitazioni: camino a ovest, candela sul tavolo, candela sulla credenza.
+    return { { -3.95f, 0.75f, -2.2f }, { 0.49f, 1.20f, 0.95f }, { -2.31f, 1.45f, -3.88f } };
 }
 
 void Village::SetVillageFaction(Vector3 center, int faction) {

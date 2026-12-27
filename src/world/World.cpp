@@ -437,12 +437,18 @@ void World::SetSeed(unsigned int seed) {
     // Via tutto quello che era stato generato col vecchio seed, comprese le
     // aree appiattite/asciugate dei villaggi: appartengono al vecchio mondo.
     m_chunks.clear();
+    pendingChunks.clear();
     m_roadHeights.clear();
     m_builtRoadEdges.clear();
     m_roadObstacles.clear();
     m_extraRoadObstacles.clear();
     m_villageCenters.clear();
+    m_villageGates.clear();
     m_flattenAreas.clear();
+    m_lastChunkX = 0;
+    m_lastChunkZ = 0;
+    m_lastUpdateTime = CHUNK_UPDATE_INTERVAL;
+    m_chunkLoadTimer = 0.0f;
     GenerateInitialChunks();
 }
 Chunk* World::GetChunk(int x,int z){ ChunkKey key={x,z}; auto it=m_chunks.find(key); return (it!=m_chunks.end())?it->second.get():nullptr; }
@@ -467,46 +473,29 @@ void World::LoadChunkAt(int x, int z) {
                 float h;
                 if (GetFlattenedHeight(wx, wz, h)) {
                     TerrainTile& tile = chunk->GetTile(xx, zz);
-                    tile.height      = h;
-                    tile.hasWater    = false;
-                    tile.waterHeight = 0.0f;
+                    tile.height       = h;
+                    tile.hasWater     = false;
+                    tile.waterHeight  = 0.0f;
+                    tile.waterFeature = 0;
                 }
             }
         }
+        chunk->FilterTrees(this);
+        chunk->FilterRocks(this);
     }
 
     chunk->BuildMesh();
     m_chunks[key] = std::move(chunk);
 }
 void World::ProcessPendingChunks() {
-    if (pendingChunks.empty()) return;
-    ChunkKey k = pendingChunks.front();
-    pendingChunks.erase(pendingChunks.begin());
-    if (IsChunkLoaded(k.x, k.z)) return;
-
-    auto chunk = std::make_unique<Chunk>(k.x, k.z, m_config.chunkSize, m_config.tileSize);
-    if (m_hasGlobalShader) chunk->SetShader(m_globalShader);
-    chunk->Generate(*m_terrainGenerator, this);
-
-    if (!m_flattenAreas.empty()) {
-        Vector3 wp = chunk->GetWorldPosition();
-        for (int zz = 0; zz < m_config.chunkSize; ++zz) {
-            for (int xx = 0; xx < m_config.chunkSize; ++xx) {
-                float wx = wp.x + xx * m_config.tileSize + 0.5f;
-                float wz = wp.z + zz * m_config.tileSize + 0.5f;
-                float h;
-                if (GetFlattenedHeight(wx, wz, h)) {
-                    TerrainTile& tile = chunk->GetTile(xx, zz);
-                    tile.height      = h;
-                    tile.hasWater    = false;
-                    tile.waterHeight = 0.0f;
-                }
-            }
-        }
+    int loaded = 0;
+    while (!pendingChunks.empty() && loaded < MAX_CHUNKS_PER_FRAME) {
+        ChunkKey k = pendingChunks.front();
+        pendingChunks.erase(pendingChunks.begin());
+        if (IsChunkLoaded(k.x, k.z)) continue;
+        LoadChunkAt(k.x, k.z);
+        ++loaded;
     }
-
-    chunk->BuildMesh();
-    m_chunks[{k.x, k.z}] = std::move(chunk);
 }
 void World::UnloadChunk(int x,int z){ ChunkKey key={x,z}; auto it=m_chunks.find(key); if(it!=m_chunks.end()){ it->second->Unload(); m_chunks.erase(it);} }
 void World::WorldToChunk(float worldX,float worldZ,int& chunkX,int& chunkZ) const { float chunkWorldSize=m_config.chunkSize*m_config.tileSize; chunkX=static_cast<int>(std::floor(worldX/chunkWorldSize)); chunkZ=static_cast<int>(std::floor(worldZ/chunkWorldSize)); }
@@ -547,13 +536,23 @@ void World::FlattenAreaLikeVillage(float centerX, float centerZ, float radius) {
 }
 
 void World::FlattenAreaImpl(float centerX, float centerZ, float radius, bool registerVillageCenter) {
-    float villageHeight = 6.0f;
+    float villageHeight = static_cast<float>(TerrainGenerator::SEA_LEVEL);
     bool exists = false;
     for (auto& fa : m_flattenAreas) {
         float dx = fa.x - centerX; float dz = fa.z - centerZ;
-        if (dx*dx + dz*dz < 100.0f) { exists = true; break; }
+        if (dx*dx + dz*dz < 100.0f) {
+            exists = true;
+            villageHeight = fa.height;
+            break;
+        }
     }
     if (!exists) {
+        if (m_terrainGenerator) {
+            const int cx = static_cast<int>(std::floor(centerX / m_config.tileSize));
+            const int cz = static_cast<int>(std::floor(centerZ / m_config.tileSize));
+            const int rawLevel = m_terrainGenerator->GenerateHeightLevel(cx, cz);
+            villageHeight = static_cast<float>(std::max(TerrainGenerator::SEA_LEVEL, rawLevel));
+        }
         m_flattenAreas.push_back({centerX, centerZ, radius, villageHeight});
         if (registerVillageCenter) m_villageCenters.push_back({centerX, centerZ});
     }
@@ -625,6 +624,20 @@ void World::SetRoadObstacles(const std::vector<Rectangle>& obstacles) {
     m_roadObstacles = obstacles;
 }
 
+void World::SetVillageGates(
+    const std::vector<std::pair<Vector2, Vector2>>& gates) {
+    m_villageGates = gates;
+}
+
+Vector2 World::RoadEndpointFor(Vector2 center) const {
+    for (const auto& [villageCenter, gate] : m_villageGates) {
+        const float dx = villageCenter.x - center.x;
+        const float dz = villageCenter.y - center.y;
+        if (dx * dx + dz * dz < 1.0f) return gate;
+    }
+    return center;
+}
+
 void World::AddRoadObstacle(Rectangle obstacle) {
     for (const Rectangle& r : m_extraRoadObstacles)
         if (r.x == obstacle.x && r.y == obstacle.y) return;
@@ -688,10 +701,12 @@ void World::UpdateRoadNetwork(Vector3 centerPosition) {
             std::make_pair(1e30f, -1),
             std::make_pair(1e30f, -1)
         };
+        const Vector2 from = RoadEndpointFor(m_villageCenters[i]);
         for (int j = 0; j < n; ++j) {
             if (j == i) continue;
-            const float dx = m_villageCenters[j].x - m_villageCenters[i].x;
-            const float dz = m_villageCenters[j].y - m_villageCenters[i].y;
+            const Vector2 to = RoadEndpointFor(m_villageCenters[j]);
+            const float dx = to.x - from.x;
+            const float dz = to.y - from.y;
             const float d = dx * dx + dz * dz;
             if (d < best[0].first) {
                 best[2] = best[1];
@@ -727,8 +742,11 @@ void World::UpdateRoadNetwork(Vector3 centerPosition) {
 }
 
 void World::BuildRoadEdge(int idxA, int idxB) {
-    Vector2 p0 = m_villageCenters[idxA];
-    Vector2 p1 = m_villageCenters[idxB];
+    // Capi strada: la PORTA del villaggio (fuori dalle mura), mai il
+    // centro. La strada esterna arriva al varco e si ferma li';
+    // dentro continua la strada maestra del villaggio.
+    Vector2 p0 = RoadEndpointFor(m_villageCenters[idxA]);
+    Vector2 p1 = RoadEndpointFor(m_villageCenters[idxB]);
     if (p1.x < p0.x || (p1.x == p0.x && p1.y < p0.y)) std::swap(p0, p1);
 
     const int startTX = static_cast<int>(std::floor(p0.x / m_config.tileSize));
@@ -739,7 +757,9 @@ void World::BuildRoadEdge(int idxA, int idxB) {
 
     // Coarse 3-tile grid keeps A* under ~1ms per road edge.
     constexpr int STEP = 3;
-    constexpr int MARGIN = 28;
+    // Margine largo: deve poter aggirare un villaggio intero
+    // (mura 54x54) che sta tra i due capi strada.
+    constexpr int MARGIN = 42;
     const int minX = std::min(startTX, goalTX) - MARGIN;
     const int maxX = std::max(startTX, goalTX) + MARGIN;
     const int minZ = std::min(startTZ, goalTZ) - MARGIN;
@@ -780,18 +800,60 @@ void World::BuildRoadEdge(int idxA, int idxB) {
         }
     }
 
-    std::vector<std::uint8_t> blockedGrid(totalCells, 0);
-    for (const Rectangle& r : localObstacles) {
-        const int gx0 = std::max(0, toGX(static_cast<int>(std::floor(r.x / m_config.tileSize)) - 1));
-        const int gx1 = std::min(gridW - 1, toGX(static_cast<int>(std::ceil((r.x + r.width) / m_config.tileSize)) + 1));
-        const int gz0 = std::max(0, toGZ(static_cast<int>(std::floor(r.y / m_config.tileSize)) - 1));
-        const int gz1 = std::min(gridH - 1, toGZ(static_cast<int>(std::ceil((r.y + r.height) / m_config.tileSize)) + 1));
-        for (int gz = gz0; gz <= gz1; ++gz) {
-            for (int gx = gx0; gx <= gx1; ++gx) {
-                blockedGrid[gz * gridW + gx] = 1;
+    // Ostacoli con un po' di franco (0.6 m): la mezzeria della
+    // strada non deve radere muri e case. Il vecchio raster a celle
+    // da 3 m allargava ogni ostacolo fino a sigillare anche il varco
+    // della porta; ora una cella e' bloccata solo se il suo centro
+    // cade nell'ostacolo, e ogni passo A* viene controllato come
+    // segmento: niente attraversamenti di mura/case, il varco della
+    // porta resta percorribile perche' li' l'ostacolo non c'e'.
+    std::vector<Rectangle> clearanceObstacles;
+    clearanceObstacles.reserve(localObstacles.size());
+    for (const Rectangle& r : localObstacles)
+        clearanceObstacles.push_back({ r.x - 0.6f, r.y - 0.6f,
+                                       r.width + 1.2f, r.height + 1.2f });
+    auto pointInObstacle = [&](float x, float z) {
+        for (const Rectangle& r : clearanceObstacles)
+            if (x > r.x && x < r.x + r.width &&
+                z > r.y && z < r.y + r.height) return true;
+        return false;
+    };
+    auto segmentCrossesObstacle = [&](Vector2 a, Vector2 b) {
+        for (const Rectangle& r : clearanceObstacles) {
+            if (std::max(a.x, b.x) <= r.x ||
+                std::min(a.x, b.x) >= r.x + r.width ||
+                std::max(a.y, b.y) <= r.y ||
+                std::min(a.y, b.y) >= r.y + r.height) continue;
+            const float dx = b.x - a.x, dz = b.y - a.y;
+            float tMin = 0.0f, tMax = 1.0f;
+            if (std::fabs(dx) < 1e-6f) {
+                if (a.x <= r.x || a.x >= r.x + r.width) continue;
+            } else {
+                float ta = (r.x - a.x) / dx;
+                float tb = (r.x + r.width - a.x) / dx;
+                if (ta > tb) std::swap(ta, tb);
+                tMin = std::max(tMin, ta);
+                tMax = std::min(tMax, tb);
             }
+            if (std::fabs(dz) < 1e-6f) {
+                if (a.y <= r.y || a.y >= r.y + r.height) continue;
+            } else {
+                float ta = (r.y - a.y) / dz;
+                float tb = (r.y + r.height - a.y) / dz;
+                if (ta > tb) std::swap(ta, tb);
+                tMin = std::max(tMin, ta);
+                tMax = std::min(tMax, tb);
+            }
+            if (tMax > tMin + 1e-6f) return true;
         }
-    }
+        return false;
+    };
+
+    std::vector<std::uint8_t> blockedGrid(totalCells, 0);
+    for (int gz = 0; gz < gridH; ++gz)
+        for (int gx = 0; gx < gridW; ++gx)
+            if (pointInObstacle(toTX(gx) + 0.5f, toTZ(gz) + 0.5f))
+                blockedGrid[gz * gridW + gx] = 1;
     blockedGrid[startIdx] = 0;
     blockedGrid[goalIdx] = 0;
 
@@ -876,6 +938,11 @@ void World::BuildRoadEdge(int idxA, int idxB) {
 
             const int nextTX = toTX(nx);
             const int nextTZ = toTZ(nz);
+            // Il passo non attraversa mura/case: controllo sul
+            // segmento vero tra i centri cella, diagonali comprese.
+            if (segmentCrossesObstacle(
+                    { curTX + 0.5f, curTZ + 0.5f },
+                    { nextTX + 0.5f, nextTZ + 0.5f })) continue;
             bool nextWater = false;
             const int nextH = sampleRawHeight(nextTX, nextTZ, nextWater);
             const int dh = std::abs(nextH - curH);
@@ -920,10 +987,12 @@ void World::BuildRoadEdge(int idxA, int idxB) {
                 const Vector2& b = smoothPts[i + 1];
                 const Vector2 q{0.75f * a.x + 0.25f * b.x, 0.75f * a.y + 0.25f * b.y};
                 const Vector2 r{0.25f * a.x + 0.75f * b.x, 0.25f * a.y + 0.75f * b.y};
+                // Lo smoothing non taglia gli angoli attraverso
+                // mura/case: punto e segmenti devono stare fuori.
                 const auto isSmoothBlocked = [&](Vector2 pt) {
-                    const int gx = toGX(static_cast<int>(std::floor(pt.x)));
-                    const int gz = toGZ(static_cast<int>(std::floor(pt.y)));
-                    return blockedGrid[gz * gridW + gx] != 0;
+                    return pointInObstacle(pt.x, pt.y) ||
+                           segmentCrossesObstacle(a, pt) ||
+                           segmentCrossesObstacle(pt, b);
                 };
                 if (!isSmoothBlocked(q)) nextPts.push_back(q);
                 if (!isSmoothBlocked(r)) nextPts.push_back(r);
@@ -932,8 +1001,13 @@ void World::BuildRoadEdge(int idxA, int idxB) {
             smoothPts = std::move(nextPts);
         }
     } else {
-        smoothPts.push_back({static_cast<float>(startTX) + 0.5f, static_cast<float>(startTZ) + 0.5f});
-        smoothPts.push_back({static_cast<float>(goalTX) + 0.5f, static_cast<float>(goalTZ) + 0.5f});
+        // Nessun percorso pulito: niente strada. Prima qui si
+        // stampava una retta capo-capo che arrivava fino a muri e
+        // case da entrambi i lati, come se li attraversasse.
+        TraceLog(LOG_WARNING,
+                 "[ROAD] nessun percorso tra (%.0f,%.0f) e (%.0f,%.0f): "
+                 "strada non costruita", p0.x, p0.y, p1.x, p1.y);
+        return;
     }
 
     auto isTileLocallyBlocked = [&](int tx, int tz) -> bool {
@@ -1104,13 +1178,39 @@ void World::BuildRoadEdge(int idxA, int idxB) {
 }
 
 void World::UpdateChunkStreaming(Vector3 centerPosition){
-    int centerChunkX, centerChunkZ; WorldToChunk(centerPosition.x, centerPosition.z, centerChunkX, centerChunkZ);
+    int centerChunkX, centerChunkZ;
+    WorldToChunk(centerPosition.x, centerPosition.z, centerChunkX, centerChunkZ);
+    const int genR = static_cast<int>(GENERATION_RADIUS);
     std::vector<ChunkKey> needed;
-    for(int x=centerChunkX-GENERATION_RADIUS;x<=centerChunkX+GENERATION_RADIUS;x++) for(int z=centerChunkZ-GENERATION_RADIUS;z<=centerChunkZ+GENERATION_RADIUS;z++) if(GetChunkDistanceSquared(x,z,centerPosition)<=GENERATION_RADIUS*GENERATION_RADIUS) needed.push_back({x,z});
-    std::vector<ChunkKey> cleaned; for(const ChunkKey& k:pendingChunks){ bool inChunks=IsChunkLoaded(k.x,k.z); bool stillNeeded=false; for(const ChunkKey& need:needed) if(need.x==k.x&&need.z==k.z){stillNeeded=true;break;} if(!inChunks&&stillNeeded) cleaned.push_back(k); } pendingChunks=cleaned;
-    for(const ChunkKey& k:needed){ bool alreadyInChunks=IsChunkLoaded(k.x,k.z); bool alreadyPending=false; for(const ChunkKey& p:pendingChunks) if(p.x==k.x&&p.z==k.z){alreadyPending=true;break;} if(!alreadyInChunks&&!alreadyPending) pendingChunks.push_back(k); }
-    std::sort(pendingChunks.begin(),pendingChunks.end(),[centerChunkX,centerChunkZ](const ChunkKey& a,const ChunkKey& b){ int da=(a.x-centerChunkX)*(a.x-centerChunkX)+(a.z-centerChunkZ)*(a.z-centerChunkZ); int db=(b.x-centerChunkX)*(b.x-centerChunkX)+(b.z-centerChunkZ)*(b.z-centerChunkZ); if(da!=db) return da<db; if(a.x!=b.x) return a.x<b.x; return a.z<b.z; });
-    UnloadDistantChunks(centerPosition); m_lastPlayerPosition=centerPosition;
+    for (int x = centerChunkX - genR; x <= centerChunkX + genR; ++x) {
+        for (int z = centerChunkZ - genR; z <= centerChunkZ + genR; ++z) {
+            needed.push_back({ x, z });
+        }
+    }
+    std::vector<ChunkKey> cleaned;
+    for (const ChunkKey& k : pendingChunks) {
+        const bool inChunks = IsChunkLoaded(k.x, k.z);
+        const bool stillNeeded = (std::abs(k.x - centerChunkX) <= genR && std::abs(k.z - centerChunkZ) <= genR);
+        if (!inChunks && stillNeeded) cleaned.push_back(k);
+    }
+    pendingChunks = std::move(cleaned);
+    for (const ChunkKey& k : needed) {
+        if (IsChunkLoaded(k.x, k.z)) continue;
+        bool alreadyPending = false;
+        for (const ChunkKey& p : pendingChunks) {
+            if (p.x == k.x && p.z == k.z) { alreadyPending = true; break; }
+        }
+        if (!alreadyPending) pendingChunks.push_back(k);
+    }
+    std::sort(pendingChunks.begin(), pendingChunks.end(), [centerChunkX, centerChunkZ](const ChunkKey& a, const ChunkKey& b) {
+        const int da = (a.x - centerChunkX) * (a.x - centerChunkX) + (a.z - centerChunkZ) * (a.z - centerChunkZ);
+        const int db = (b.x - centerChunkX) * (b.x - centerChunkX) + (b.z - centerChunkZ) * (b.z - centerChunkZ);
+        if (da != db) return da < db;
+        if (a.x != b.x) return a.x < b.x;
+        return a.z < b.z;
+    });
+    UnloadDistantChunks(centerPosition);
+    m_lastPlayerPosition = centerPosition;
 }
 void World::UnloadDistantChunks(Vector3 centerPosition){ int centerCX,centerCZ; WorldToChunk(centerPosition.x,centerPosition.z,centerCX,centerCZ); std::vector<ChunkKey> chunksToUnload; for(const auto& pair:m_chunks){ const ChunkKey& key=pair.first; int dx=key.x-centerCX; int dz=key.z-centerCZ; float dSq=(float)(dx*dx+dz*dz); if(dSq>UNLOAD_RADIUS*UNLOAD_RADIUS) chunksToUnload.push_back(key);} for(const ChunkKey& key:chunksToUnload) UnloadChunk(key.x,key.z); }
 bool World::IsChunkLoaded(int chunkX,int chunkZ) const { ChunkKey key={chunkX,chunkZ}; return m_chunks.find(key)!=m_chunks.end(); }
@@ -1150,7 +1250,7 @@ void World::GetTileSurface(int tileX, int tileZ, int& height, bool& water) const
     }
 }
 void World::UpdateChunkLoading(Vector3 playerPosition){ UpdateChunkStreaming(playerPosition); }
-void World::GenerateInitialChunks(){ constexpr int initialRadius=1; for(int x=-initialRadius;x<=initialRadius;x++) for(int z=-initialRadius;z<=initialRadius;z++) LoadChunkAt(x,z); TraceLog(LOG_INFO,"Generated %zu initial chunks",m_chunks.size()); }
+void World::GenerateInitialChunks(){ constexpr int initialRadius=2; for(int x=-initialRadius;x<=initialRadius;x++) for(int z=-initialRadius;z<=initialRadius;z++) LoadChunkAt(x,z); TraceLog(LOG_INFO,"Generated %zu initial chunks",m_chunks.size()); }
 bool World::ShouldLoadChunk(int chunkX,int chunkZ,Vector3 centerPos) const { if(IsChunkLoaded(chunkX,chunkZ)) return false; float distSquared=GetChunkDistanceSquared(chunkX,chunkZ,centerPos); float maxDistSquared=GENERATION_RADIUS*GENERATION_RADIUS; return distSquared<=maxDistSquared; }
 bool World::ShouldUnloadChunk(int chunkX,int chunkZ,Vector3 centerPos) const { float distSquared=GetChunkDistanceSquared(chunkX,chunkZ,centerPos); float unloadDistSquared=UNLOAD_RADIUS*UNLOAD_RADIUS; return distSquared>unloadDistSquared; }
 

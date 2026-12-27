@@ -206,13 +206,19 @@ CharacterCreationState::Progress CharacterCreationState::Snapshot() const {
 
 void CharacterCreationState::Enter() {
     // Inizializza camera 3D per il preview (abbastanza lontana da inquadrare tutto il personaggio)
-    m_previewCamera.position = Vector3{ 0.0f, 1.15f, 4.15f };
+    m_previewCamera.position = Vector3{ 0.0f, 1.10f, 3.85f };
     m_previewCamera.target = Vector3{ 0.0f, 0.92f, 0.0f };
     m_previewCamera.up = Vector3{ 0.0f, 1.0f, 0.0f };
     m_previewCamera.fovy = 38.0f;
     m_previewCamera.projection = CAMERA_PERSPECTIVE;
     m_previewRotation = 0.0f;
     m_previewAnimTime = 0.0f;
+
+    if (!m_hasPreviewTexture) {
+        m_previewTexture = LoadRenderTexture(512, 768);
+        SetTextureFilter(m_previewTexture.texture, TEXTURE_FILTER_BILINEAR);
+        m_hasPreviewTexture = (m_previewTexture.id > 0);
+    }
 
     if (m_restored) {
         UpdatePreviewVisuals();
@@ -236,6 +242,13 @@ void CharacterCreationState::Enter() {
     m_assigned.fill(-1);
 
     UpdatePreviewVisuals();
+}
+
+void CharacterCreationState::Exit() {
+    if (m_hasPreviewTexture) {
+        UnloadRenderTexture(m_previewTexture);
+        m_hasPreviewTexture = false;
+    }
 }
 
 void CharacterCreationState::UpdatePreviewVisuals() {
@@ -590,8 +603,37 @@ void CharacterCreationState::HandleInput() {
         return;
     }
 
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Down)) m_row = NextRow(+1);
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Up))   m_row = NextRow(-1);
+    const bool onColorRow = (m_page == kPageAppearance) &&
+                            (m_row == kRowAppSkinColor || m_row == kRowAppHairColor);
+    const bool downPressed = core::KeyBindings::Pressed(core::KeyBindings::Action::Down);
+    const bool upPressed = core::KeyBindings::Pressed(core::KeyBindings::Action::Up);
+
+    if (onColorRow && (downPressed || upPressed)) {
+        const PaletteGridLayout g = PaletteGrid(0.0f, 0.0f);
+        const int count = (m_row == kRowAppSkinColor) ? kSkinPaletteCount : kHairPaletteCount;
+        const int cur = (m_row == kRowAppSkinColor)
+            ? std::clamp(m_appearance.skinColorIndex, 0, count - 1)
+            : std::clamp(m_appearance.hairColorIndex, 0, count - 1);
+        const int delta = (downPressed ? 1 : 0) - (upPressed ? 1 : 0);
+        if (delta > 0) {
+            if (cur + g.cols < count) {
+                if (m_row == kRowAppSkinColor) CycleSkinColor(g.cols);
+                else CycleHairColor(g.cols);
+            } else {
+                m_row = NextRow(+1);
+            }
+        } else if (delta < 0) {
+            if (cur - g.cols >= 0) {
+                if (m_row == kRowAppSkinColor) CycleSkinColor(-g.cols);
+                else CycleHairColor(-g.cols);
+            } else {
+                m_row = NextRow(-1);
+            }
+        }
+    } else {
+        if (downPressed) m_row = NextRow(+1);
+        if (upPressed)   m_row = NextRow(-1);
+    }
 
     if (m_page == kPageAppearance) {
         const int dir = (core::KeyBindings::Pressed(core::KeyBindings::Action::Right) ? 1 : 0) -
@@ -753,38 +795,54 @@ void CharacterCreationState::HandleInput() {
 }
 
 void CharacterCreationState::RenderPreview3D(const Rectangle& viewport) {
-    if (!m_previewBodyModel) return;
+    if (!m_previewBodyModel || viewport.width < 16.0f || viewport.height < 16.0f) return;
 
     // Cornice gothica del riquadro preview a destra
     DrawRectangleRec(viewport, Fade(kWood, 0.6f));
     DrawRectangleLinesEx(viewport, 2.0f, kGoldDim);
     DrawRectangleLinesEx({ viewport.x + 4.0f, viewport.y + 4.0f, viewport.width - 8.0f, viewport.height - 8.0f }, 1.0f, Fade(kGoldDim, 0.4f));
 
-    // Scissor per non sforare dalla finestra preview
-    BeginScissorMode((int)viewport.x, (int)viewport.y, (int)viewport.width, (int)viewport.height);
+    if (m_hasPreviewTexture) {
+        BeginTextureMode(m_previewTexture);
+        ClearBackground(BLANK);
+        BeginMode3D(m_previewCamera);
 
-    BeginMode3D(m_previewCamera);
+        DrawCylinder(Vector3{ 0.0f, -0.05f, 0.0f }, 0.55f, 0.60f, 0.1f, 24, Fade(kIron, 0.9f));
+        DrawCylinderWires(Vector3{ 0.0f, -0.05f, 0.0f }, 0.55f, 0.60f, 0.1f, 24, kGoldDim);
 
-    // Piedistallo / pedana gotica
-    DrawCylinder(Vector3{ 0.0f, -0.05f, 0.0f }, 0.55f, 0.60f, 0.1f, 24, Fade(kIron, 0.9f));
-    DrawCylinderWires(Vector3{ 0.0f, -0.05f, 0.0f }, 0.55f, 0.60f, 0.1f, 24, kGoldDim);
-
-    const Vector3 drawPos = { 0.0f, 0.0f, 0.0f };
-    DrawModelEx(*m_previewBodyModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
-    if (m_previewHairModel) {
-        rlDisableBackfaceCulling();
-        DrawModelEx(*m_previewHairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
-        rlEnableBackfaceCulling();
-    }
-    for (Model* eq : m_previewEquipModels) {
-        if (eq) {
-            DrawModelEx(*eq, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
+        const Vector3 drawPos = { 0.0f, 0.0f, 0.0f };
+        DrawModelEx(*m_previewBodyModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
+        if (m_previewHairModel) {
+            rlDisableBackfaceCulling();
+            DrawModelEx(*m_previewHairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
+            rlEnableBackfaceCulling();
         }
+        for (Model* eq : m_previewEquipModels) {
+            if (eq) {
+                DrawModelEx(*eq, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_previewRotation, Vector3{ 1.0f, 1.0f, 1.0f }, WHITE);
+            }
+        }
+
+        EndMode3D();
+        EndTextureMode();
+
+        // Aspect-preserving fit centered inside viewport so the character is always visible at any window size.
+        const float texW = static_cast<float>(m_previewTexture.texture.width);
+        const float texH = static_cast<float>(m_previewTexture.texture.height);
+        const float innerW = viewport.width - 16.0f;
+        const float innerH = viewport.height - 48.0f;
+        const float scale = std::min(innerW / texW, innerH / texH);
+        const float dstW = texW * scale;
+        const float dstH = texH * scale;
+        const Rectangle src = { 0.0f, 0.0f, texW, -texH };
+        const Rectangle dst = {
+            viewport.x + (viewport.width - dstW) * 0.5f,
+            viewport.y + 36.0f + (innerH - dstH) * 0.5f,
+            dstW,
+            dstH
+        };
+        DrawTexturePro(m_previewTexture.texture, src, dst, Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
     }
-
-    EndMode3D();
-
-    EndScissorMode();
 
     // Etichetta o decoro sopra/sotto il preview
     const Font& font = UIFont();
@@ -798,15 +856,16 @@ void CharacterCreationState::Render() {
 
     // Layout gotico responsive:
     // Pannello opzioni a sinistra, anteprima 3D a destra
-    const float totalMargin = 28.0f;
-    const float panelH = std::clamp(sh * 0.90f, 600.0f, 760.0f);
+    const float totalMargin = 24.0f;
+    const float panelH = std::min(sh - 32.0f, std::clamp(sh * 0.90f, 560.0f, 760.0f));
     const float panelY = (sh - panelH) / 2.0f;
 
-    // Se lo schermo è largo (>= 1100 px), affianchiamo il preview 3D a destra.
-    // Altrimenti (schermo stretto) usiamo il layout classico centrato.
-    const bool splitView = (sw >= 1050.0f);
-    float panelW = splitView ? std::clamp(sw * 0.52f, 520.0f, 680.0f) : std::clamp(sw * 0.58f, 580.0f, 760.0f);
-    float panelX = splitView ? totalMargin + 16.0f : (sw - panelW) / 2.0f;
+    const bool splitView = (sw >= 820.0f);
+    float panelW = splitView ? std::clamp(sw * 0.54f, 440.0f, 680.0f) : std::clamp(sw - totalMargin * 2.0f, 420.0f, 760.0f);
+    if (splitView && (sw - panelW - totalMargin * 3.0f) < 220.0f) {
+        panelW = std::max(400.0f, sw - 220.0f - totalMargin * 3.0f);
+    }
+    float panelX = splitView ? totalMargin : (sw - panelW) / 2.0f;
 
     const Rectangle b = { panelX, panelY, panelW, panelH };
     const float cx = b.x + b.width / 2.0f;

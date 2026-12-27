@@ -189,14 +189,16 @@ void RenderTower(Game* game, Vector3 base, float yawDegrees, int variant, bool c
     for (int side = -1; side <= 1; side += 2)
         box(side * 2.15f, (kSill + 0.55f) * 0.5f, 4.95f, 0.35f, kSill + 0.55f, 1.5f, stoneDark);
 
-    // Torce spente ai lati del portone, sul pianerottolo: palo, coppa e
-    // carbone nero. La fiamma e la luce le fara' il sistema di luci animate.
+    // Bracieri ai lati del portone, sul pianerottolo: palo e coppa,
+    // niente carbone/quad nero dentro: solo la fiamma, che disegna
+    // il sistema luci con base dentro la coppa (bordo kSill+2.06,
+    // Game registra la luce a +4.30 dal suolo della torre).
     for (int side = -1; side <= 1; side += 2) {
         const float tx = side * 2.75f;
         box(tx, kSill + 0.12f, 5.0f, 0.5f, 0.25f, 0.5f, stoneDark);
         box(tx, kSill + 0.95f, 5.0f, 0.16f, 1.7f, 0.16f, woodDark);
-        box(tx, kSill + 1.9f, 5.0f, 0.46f, 0.32f, 0.46f, iron);
-        box(tx, kSill + 2.14f, 5.0f, 0.3f, 0.2f, 0.3f, Color{ 22, 20, 22, 255 });
+        box(tx, kSill + 1.9f, 5.0f, 0.46f, 0.32f, 0.46f,
+            Color{ 74, 66, 58, 255 });
     }
 
     // Macerie alla base, sempre uguali per la stessa torre.

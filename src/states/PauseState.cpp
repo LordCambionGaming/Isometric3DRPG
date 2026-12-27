@@ -61,11 +61,16 @@ void PauseState::HandleInput() {
         if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) m_lastClickedOption = -1;
     }
 
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back)) m_selectedOption = 0;
+    // ESC/Indietro in pausa = riprendi subito, dov'eri.
+    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back) ||
+        IsKeyPressed(KEY_ESCAPE)) m_selectedOption = 0;
     else if (!core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm) && !shouldActivate) return;
 
     if (m_selectedOption == 0) {
-        if (m_game) m_game->SetState(std::make_unique<PlayingState>(m_game));
+        // Torna allo stato sospeso sotto la pausa (mondo, dungeon,
+        // interno, encounter): stesso piano, stesso turno.
+        if (m_game && !m_game->ResumeSuspendedState())
+            m_game->SetState(std::make_unique<PlayingState>(m_game));
     }
     else if (m_selectedOption == 1) {
         const bool saved = m_game && m_game->SaveGame();

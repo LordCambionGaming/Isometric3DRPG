@@ -42,6 +42,40 @@ namespace
         return const_cast<World*>(world)->GetChunk(chunkX, chunkZ) != nullptr;
     }
 
+    // Il segmento attraversa l'INTERNO del rettangolo? Toccare solo
+    // il bordo non blocca (si puo' camminare rasente a un muro).
+    // Serve a CanTraverse: i bound di strutture/mura/case non si
+    // attraversano in nessuna direzione, diagonali comprese.
+    bool SegmentCrossesRect(float x0, float z0, float x1, float z1,
+                            const Rectangle& r)
+    {
+        const float dx = x1 - x0;
+        const float dz = z1 - z0;
+        float tMin = 0.0f;
+        float tMax = 1.0f;
+        // Slab method per asse, con intervallo aperto: se il segmento
+        // e' parallelo e fuori dalla fascia, niente attraversamento.
+        if (std::fabs(dx) < 1e-6f) {
+            if (x0 <= r.x || x0 >= r.x + r.width) return false;
+        } else {
+            float ta = (r.x - x0) / dx;
+            float tb = (r.x + r.width - x0) / dx;
+            if (ta > tb) std::swap(ta, tb);
+            tMin = std::max(tMin, ta);
+            tMax = std::min(tMax, tb);
+        }
+        if (std::fabs(dz) < 1e-6f) {
+            if (z0 <= r.y || z0 >= r.y + r.height) return false;
+        } else {
+            float ta = (r.y - z0) / dz;
+            float tb = (r.y + r.height - z0) / dz;
+            if (ta > tb) std::swap(ta, tb);
+            tMin = std::max(tMin, ta);
+            tMax = std::min(tMax, tb);
+        }
+        return tMax > tMin + 1e-6f;
+    }
+
     struct OpenEntry
     {
         TileCoord coord;
@@ -180,18 +214,18 @@ bool NavigationSystem::CanTraverse(
     const float toCenterZ = toZ + 0.5f;
     // Tra due caselle rialzate (gradini/pianerottolo) si passa anche se il
     // segmento attraversa il bordo della struttura sotto di loro.
+    // Altrimenti il segmento centro-centro non deve attraversare
+    // nessun bound: mura del villaggio (solo il varco della porta),
+    // case (solo la soglia, fuori dal footprint), basi torri. Il
+    // controllo e' sul segmento vero, quindi anche una diagonale
+    // non taglia l'angolo di un muro o di una casa.
     const bool fromRaised = m_raisedTiles.count(MakeTileKey(fromX, fromZ)) != 0;
     const bool toRaised = m_raisedTiles.count(MakeTileKey(toX, toZ)) != 0;
-    for (const Rectangle& bounds : m_structureBounds) {
-        if (fromRaised && toRaised) break;
-        if (fromX != toX) {
-            if (fromCenterZ >= bounds.y && fromCenterZ <= bounds.y + bounds.height &&
-                std::max(fromCenterX, toCenterX) > bounds.x &&
-                std::min(fromCenterX, toCenterX) < bounds.x + bounds.width) return false;
-        } else if (fromCenterX >= bounds.x && fromCenterX <= bounds.x + bounds.width &&
-                   std::max(fromCenterZ, toCenterZ) > bounds.y &&
-                   std::min(fromCenterZ, toCenterZ) < bounds.y + bounds.height) {
-            return false;
+    if (!(fromRaised && toRaised)) {
+        for (const Rectangle& bounds : m_structureBounds) {
+            if (SegmentCrossesRect(fromCenterX, fromCenterZ,
+                                   toCenterX, toCenterZ, bounds))
+                return false;
         }
     }
 

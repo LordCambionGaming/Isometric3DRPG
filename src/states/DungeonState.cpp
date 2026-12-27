@@ -54,12 +54,18 @@ bool OnStairStrip(int floor, int side, float x, float z) {
            z <= 3.5f && z >= -static_cast<float>(kMaxCell[static_cast<std::size_t>(floor)]) - 0.5f;
 }
 
-// Ingresso di una scala: la casella frontale ai piedi (scala che sale,
-// sud) o sul pianerottolo (scala che scende, nord).
+// Ingresso di una scala: la casella DAVANTI alla base, in asse con la
+// rampa, non accanto. Scala che sale: primo gradino a z=3,45 sulla
+// colonna della rampa (x = side*maxCell), quindi pedana a z=4 sulla
+// stessa colonna, ai piedi. Scala che scende: ingresso dal
+// pianerottolo nord, pedana sulla fila nord davanti all'ultimo
+// gradino, colonna interna (la colonna della rampa li' e' la fossa).
+// lordcambion 2026-12-27: la pedana era accanto alla scala.
 Vector2 StairFrontCell(int floor, int side, bool up) {
     const int maxCell = kMaxCell[static_cast<std::size_t>(floor)];
+    if (up) return { static_cast<float>(side * maxCell), 4.0f };
     return { static_cast<float>(side * (maxCell - 1)),
-             static_cast<float>(up ? 3 : -(maxCell - 1)) };
+             static_cast<float>(-maxCell) };
 }
 
 // Zona per usare la scala: SOLO la casella direttamente davanti al
@@ -119,7 +125,7 @@ constexpr std::array<Prop, 30> kProps = {{
     { 3, PropKind::Pillar,        2.0f, -4.0f,   0.0f, 1.3f, 0.55f },
     { 3, PropKind::Pillar,        2.0f,  4.0f,   0.0f, 1.3f, 0.55f },
     { 3, PropKind::Torch,        -3.0f,  4.0f,   0.0f, 1.1f, 0.35f },
-    { 3, PropKind::Torch,        -3.0f, -4.0f,   0.0f, 1.1f, 0.35f },
+    { 3, PropKind::Torch,        -2.0f, -4.0f,   0.0f, 1.1f, 0.35f }, // non sulla pedana scala (-3,-4)
     { 3, PropKind::Torch,         0.0f,  2.0f,   0.0f, 1.1f, 0.35f },
     { 3, PropKind::Torch,         0.0f, -2.0f,   0.0f, 1.1f, 0.35f },
     { 3, PropKind::CoffinClosed, -3.0f,  0.0f,  90.0f, 1.2f, 0.80f },
@@ -692,12 +698,15 @@ void DungeonState::GoToFloor(int floor, bool arrivingFromBelow) {
     const int maxCell = kMaxCell[static_cast<std::size_t>(floor)];
     Vector3 spawn{ 0.0f, 0.0f, static_cast<float>(maxCell - 1) };
     if (arrivingFromBelow) {
+        // Arrivi sulla stessa pedana dorata della scala che scende.
         const int side = kDownSide[static_cast<std::size_t>(floor)];
-        spawn = { static_cast<float>(side * (maxCell - 1)), 0.0f,
-                  -static_cast<float>(maxCell - 1) };
+        const Vector2 front = StairFrontCell(floor, side, false);
+        spawn = { front.x, 0.0f, front.y };
     } else if (floor < 3) {
+        // Scendendo arrivi ai piedi della scala che sale, sulla pedana.
         const int side = kUpSide[static_cast<std::size_t>(floor)];
-        spawn = { static_cast<float>(side * (maxCell - 1)), 0.0f, 3.0f };
+        const Vector2 front = StairFrontCell(floor, side, true);
+        spawn = { front.x, 0.0f, front.y };
     }
     player->StopMovement(spawn);
     m_pendingStair = 0;
@@ -1615,12 +1624,8 @@ void DungeonState::HandleInput() {
         m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game));
         return;
     }
-    // ESC non fa uscire: si esce solo dal portone al piano terra.
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back) ||
-        IsKeyPressed(KEY_ESCAPE)) {
-        AddLog(lang::Get("dungeon.esc_hint"));
-        return;
-    }
+    // ESC apre la pausa (Game::HandleInput) e non fa uscire:
+    // da qui si esce solo dal portone al piano terra (InteractNearby).
     if (IsKeyPressed(KEY_C)) { TryStealth(); return; }
     if (m_turnPhase != TurnPhase::PlayerTurn) {
         if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
@@ -2165,8 +2170,11 @@ std::vector<Vector3> DungeonState::CurrentTorchPositions() {
     const int floor = std::clamp(g_currentFloor, 0, kFloors - 1);
     for (const Prop& p : kProps) {
         if (p.floor != floor || p.kind != PropKind::Torch) continue;
-        // Fiamma del modello torch.glb: testa a ~1.7 m scalata 1.1.
-        out.push_back({ p.x, 1.85f, p.z });
+        // Base della fiamma dentro la coppa del torch.glb: coppa
+        // fino a 1.5 m, fiamma del modello da 1.48 m, scala 1.1.
+        // Prima era 1.85 e la fiamma billboard volava sopra il
+        // modello, doppia e staccata.
+        out.push_back({ p.x, 1.62f, p.z });
     }
     return out;
 }

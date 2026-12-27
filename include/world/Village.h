@@ -4,6 +4,7 @@
 #include <array>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "core/Items.h"
 #include "rendering/HumanoidVisual.h"
@@ -110,10 +111,19 @@ public:
     int BuildingDoorAtRay(const World& world, Ray ray) const;
     Vector3 BuildingDoorPosition(int buildingIndex) const;
     std::vector<Vector3> NpcPositions() const;
-    // Posizioni vere delle lanterne (lantern_post) vicino a un punto,
-    // con quota terreno: le usa il sistema luci dinamico.
-    std::vector<Vector3> LanternPositions(const World& world, Vector3 near,
+    // Posizioni vere dei bracieri medievali su palo (procedurali, niente
+    // modello lampione) vicino a un punto: base della fiamma nella coppa,
+    // la usa il sistema luci dinamico.
+    std::vector<Vector3> BrazierPositions(const World& world, Vector3 near,
                                           float maxDistance) const;
+    // Compat: vecchio nome, stesse posizioni dei bracieri.
+    std::vector<Vector3> LanternPositions(const World& world, Vector3 near,
+                                          float maxDistance) const {
+        return BrazierPositions(world, near, maxDistance);
+    }
+    // Porta di ogni villaggio: (centro, punto subito fuori dal varco).
+    // Le strade esterne arrivano li', mai al centro attraverso le mura.
+    std::vector<std::pair<Vector3, Vector3>> VillageGates() const;
     // Luci degli interni (forgia, candele cappella) in coordinate stanza.
     std::vector<Vector3> InteriorLightPositions(int buildingIndex) const;
     std::vector<Vector3> NpcPositions(Vector3 center, float maxDistance) const;

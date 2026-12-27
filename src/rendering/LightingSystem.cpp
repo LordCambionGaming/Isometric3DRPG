@@ -132,6 +132,7 @@ void LightingSystem::Initialize() {
             if (loc >= 0) SetShaderValue(m_lightingShader, loc, &units[i], SHADER_UNIFORM_INT);
         }
         m_locFogColor   = GetShaderLocation(m_lightingShader, "fogColor");
+        m_locSkyColor   = GetShaderLocation(m_lightingShader, "skyColor");
         m_locFogDensity = GetShaderLocation(m_lightingShader, "fogDensity");
         m_locFogStart   = GetShaderLocation(m_lightingShader, "fogStart");
         m_locFogEnd     = GetShaderLocation(m_lightingShader, "fogEnd");
@@ -347,6 +348,7 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     const Vector3 warmGrey{ 0.62f, 0.52f, 0.46f };
     Vector3 fogColor = LerpV(a.sky, warmGrey, 0.45f);
     SetShaderValue(m_lightingShader, m_locFogColor,   &fogColor,   SHADER_UNIFORM_VEC3);
+    if (m_locSkyColor >= 0) SetShaderValue(m_lightingShader, m_locSkyColor, &a.sky, SHADER_UNIFORM_VEC3);
     if (m_locFogStart >= 0) SetShaderValue(m_lightingShader, m_locFogStart, &fogStart, SHADER_UNIFORM_FLOAT);
     if (m_locFogEnd >= 0) SetShaderValue(m_lightingShader, m_locFogEnd, &fogEnd, SHADER_UNIFORM_FLOAT);
     SetShaderValue(m_lightingShader, m_locFogDensity, &fogDensity, SHADER_UNIFORM_FLOAT);
@@ -486,11 +488,14 @@ void LightingSystem::DrawFlames(Camera3D camera) {
         const float seed = l.position.x * 12.9898f + l.position.z * 78.233f;
         const float sway = sinf(t * 6.3f + seed) * 0.018f;
         // Strati: alone largo e tenue, corpo, cuore piccolo e chiaro.
+        // Fiamma BASSA e base ATTACCATA alla coppa: la posizione
+        // registrata e' la base nella coppa, lift zero (prima
+        // +0.05..0.10 la faceva volare sopra torce e bracieri).
         struct Layer { float w, h, lift; unsigned char r, g, b, a; };
         const Layer layers[3] = {
-            { 0.30f, 0.52f, 0.10f, 255, 110, 30, 46 },
-            { 0.19f, 0.42f, 0.08f, 255, 160, 55, 110 },
-            { 0.10f, 0.28f, 0.05f, 255, 225, 150, 190 },
+            { 0.26f, 0.38f, 0.0f, 255, 110, 30, 46 },
+            { 0.17f, 0.32f, 0.0f, 255, 160, 55, 110 },
+            { 0.09f, 0.22f, 0.0f, 255, 225, 150, 190 },
         };
         for (const Layer& lay : layers) {
             const float w = lay.w * (2.0f - fl) * 0.5f + lay.w * 0.5f;
@@ -500,8 +505,9 @@ void LightingSystem::DrawFlames(Camera3D camera) {
                            Vector3Scale(right, sway)));
             Vector3 tip = Vector3Add(base, Vector3Scale(up, h));
             tip = Vector3Add(tip, Vector3Scale(right, sway * 2.2f));
-            Vector3 q1 = Vector3Subtract(base, Vector3Scale(right, w));
-            Vector3 q2 = Vector3Add(base, Vector3Scale(right, w));
+            // Base stretta nella coppa, non un quad largo appoggiato.
+            Vector3 q1 = Vector3Subtract(base, Vector3Scale(right, w * 0.6f));
+            Vector3 q2 = Vector3Add(base, Vector3Scale(right, w * 0.6f));
             // Punta stretta: la fiamma si chiude in alto.
             Vector3 q3 = Vector3Add(tip, Vector3Scale(right, w * 0.18f));
             Vector3 q4 = Vector3Subtract(tip, Vector3Scale(right, w * 0.18f));

@@ -107,6 +107,7 @@ int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexe
     int m_locSunDirection;
     int m_locSunColor;
     int m_locFogColor = -1;
+    int m_locSkyColor = -1;
     int m_locFogDensity = -1;
     int m_locFogStart = -1;
     int m_locFogEnd = -1;

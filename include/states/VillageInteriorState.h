@@ -16,6 +16,7 @@ public:
 
 private:
     int m_buildingIndex;
+    bool m_entered = false;
     std::vector<Vector3> m_path;
     std::size_t m_pathIndex = 0;
     bool m_moving = false;

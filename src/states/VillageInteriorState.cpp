@@ -26,19 +26,46 @@ constexpr float kInteriorGridMinimumX = -5.0f;
 constexpr float kInteriorGridMinimumZ = -4.5f;
 constexpr int kInteriorCellCount = kInteriorGridSizeX * kInteriorGridSizeZ;
 
+// Rettangoli di collisione dei mobili: stesse coordinate disegnate da
+// Village::RenderInterior. Il player non attraversa camino, letto,
+// tavolo+sedie, credenza, ceste e barile.
 bool HitsInteriorFurniture(const std::string& buildingKind, float x, float z) {
     const Vector2 point{ x, z };
+    const auto hit = [&](float rx, float rz, float rw, float rd) {
+        return CheckCollisionPointRec(point, { rx, rz, rw, rd });
+    };
+    // Camino a ovest, cesta legna, barile e cesta mele: comuni.
+    const bool fireplace = hit(-4.80f, -3.25f, 1.20f, 2.10f);
+    const bool logBasket = hit(-4.32f, -0.98f, 0.80f, 0.80f);
+    const bool barrel = hit(3.78f, 1.44f, 0.88f, 0.88f);
+    const bool appleBasket = hit(3.52f, 2.52f, 0.86f, 0.86f);
     if (buildingKind == "forge") {
-        return CheckCollisionPointRec(point, { -4.0f, -2.65f, 2.0f, 1.3f }) ||
-               CheckCollisionPointRec(point, { -0.2f, -0.5f, 2.4f, 1.0f });
+        return hit(-4.72f, -4.35f, 2.30f, 1.55f) ||   // forgia + mantice
+               hit(-0.25f, -0.55f, 2.50f, 1.10f) ||   // banco da lavoro
+               hit(2.52f, -1.38f, 0.76f, 0.76f) ||    // incudine
+               hit(0.55f, -4.35f, 2.70f, 0.62f) ||    // rastrelliera
+               hit(-4.32f, -2.35f, 0.80f, 0.80f) ||   // cesta carbone
+               hit(-1.12f, 0.58f, 0.54f, 0.54f) ||    // sgabello
+               barrel;
     }
-    if (buildingKind == "hall")
-        return CheckCollisionPointRec(point, { -1.9f, -2.23f, 3.8f, 1.25f });
-    if (buildingKind == "chapel")
-        return CheckCollisionPointRec(point, { -1.3f, -3.2f, 2.6f, 1.0f });
-    return CheckCollisionPointRec(point, { -3.3f, -3.4f, 6.6f, 0.8f }) ||
-           CheckCollisionPointRec(point, { -3.45f, -0.35f, 1.5f, 0.7f }) ||
-           CheckCollisionPointRec(point, { 1.95f, -0.35f, 1.5f, 0.7f });
+    if (buildingKind == "hall") {
+        return fireplace || logBasket || barrel || appleBasket ||
+               hit(-2.25f, -2.45f, 4.50f, 1.70f) ||   // tavolo lungo + sedie
+               hit(-4.42f, -4.35f, 2.24f, 0.72f) ||   // credenza
+               hit(-3.62f, -0.37f, 0.54f, 0.54f) ||   // candelabri
+               hit(3.08f, -0.37f, 0.54f, 0.54f);
+    }
+    if (buildingKind == "chapel") {
+        return appleBasket ||
+               hit(-2.12f, -3.42f, 4.24f, 1.18f) ||   // altare + candelieri
+               hit(-3.75f, 0.18f, 2.10f, 2.05f) ||    // panche ovest
+               hit(1.65f, 0.18f, 2.10f, 2.05f);       // panche est
+    }
+    // Abitazioni (cottage, farmhouse, inn, townhouse).
+    return fireplace || logBasket || barrel || appleBasket ||
+           hit(-2.68f, -4.35f, 2.56f, 0.78f) ||       // credenza
+           hit(2.68f, -4.35f, 1.74f, 2.48f) ||        // letto
+           hit(-1.08f, -0.02f, 3.00f, 1.94f);         // tavolo + sedie
 }
 
 Vector2 InteriorGridPosition(int cellX, int cellZ) {
@@ -59,17 +86,40 @@ Vector2 InteriorCellForPosition(float x, float z) {
     };
 }
 
-bool IsInteriorCellWalkable(const std::string& buildingKind, int cellX, int cellZ) {
-    const Vector2 center = InteriorGridPosition(cellX, cellZ);
+// Un punto e' calpestabile se tutto il corpo (raggio 0.24) resta dentro
+// la stanza e fuori dai mobili. A sud si puo' sforare solo nel varco
+// della porta (|x| piccolo): uscita solo dalla porta, mai dai muri.
+bool IsInteriorPointWalkable(const std::string& buildingKind, float x, float z) {
     constexpr float bodyRadius = 0.24f;
     const std::array<Vector2, 5> footprint = {{
         { 0.0f, 0.0f }, { -bodyRadius, 0.0f }, { bodyRadius, 0.0f },
         { 0.0f, -bodyRadius }, { 0.0f, bodyRadius }
     }};
     for (const Vector2 offset : footprint) {
-        const float x = center.x + offset.x;
-        const float z = center.y + offset.y;
-        if (HitsInteriorFurniture(buildingKind, x, z)) return false;
+        const float px = x + offset.x;
+        const float pz = z + offset.y;
+        if (px < -4.45f || px > 4.45f || pz < -3.98f || pz > 4.42f) return false;
+        if (pz > 4.08f && std::fabs(px) > 0.82f) return false; // muro sud
+        if (HitsInteriorFurniture(buildingKind, px, pz)) return false;
+    }
+    return true;
+}
+
+bool IsInteriorCellWalkable(const std::string& buildingKind, int cellX, int cellZ) {
+    const Vector2 center = InteriorGridPosition(cellX, cellZ);
+    return IsInteriorPointWalkable(buildingKind, center.x, center.y);
+}
+
+// Anche il tratto fra due celle deve restare libero: niente tagli
+// d'angolo attraverso sedie, camino o spigoli del letto.
+bool IsInteriorSegmentWalkable(const std::string& buildingKind,
+                               int fromX, int fromZ, int toX, int toZ) {
+    const Vector2 from = InteriorGridPosition(fromX, fromZ);
+    const Vector2 to = InteriorGridPosition(toX, toZ);
+    for (const float t : { 0.25f, 0.5f, 0.75f }) {
+        if (!IsInteriorPointWalkable(buildingKind,
+                from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+            return false;
     }
     return true;
 }
@@ -82,6 +132,9 @@ VillageInteriorState::VillageInteriorState(Game* game, int buildingIndex)
 }
 
 void VillageInteriorState::Enter() {
+    // Ripresa da pausa/inventario: percorso e posizione restano.
+    if (m_entered) return;
+    m_entered = true;
     m_path.clear();
     m_pathIndex = 0;
     m_moving = false;
@@ -96,11 +149,29 @@ void VillageInteriorState::SetMoveTarget(float x, float z) {
     const Vector2 targetCell = InteriorCellForPosition(x, z);
     const int startX = static_cast<int>(startCell.x);
     const int startZ = static_cast<int>(startCell.y);
-    const int targetX = static_cast<int>(targetCell.x);
-    const int targetZ = static_cast<int>(targetCell.y);
+    int targetX = static_cast<int>(targetCell.x);
+    int targetZ = static_cast<int>(targetCell.y);
     const Village* village = m_game->GetVillage();
     const std::string buildingKind = village ? village->BuildingKind(m_buildingIndex) : std::string{};
-    if (!IsInteriorCellWalkable(buildingKind, targetX, targetZ)) return;
+    if (!IsInteriorCellWalkable(buildingKind, targetX, targetZ)) {
+        // Click su un mobile (o vicino a NPC/cassa dietro un mobile):
+        // vai alla cella libera piu' vicina al punto cliccato.
+        float bestDistance = 1e9f;
+        int bestX = -1, bestZ = -1;
+        for (int cellZ = 0; cellZ < kInteriorGridSizeZ; ++cellZ) {
+            for (int cellX = 0; cellX < kInteriorGridSizeX; ++cellX) {
+                if (std::abs(cellX - targetX) > 2 || std::abs(cellZ - targetZ) > 2) continue;
+                if (!IsInteriorCellWalkable(buildingKind, cellX, cellZ)) continue;
+                const Vector2 center = InteriorGridPosition(cellX, cellZ);
+                const float dx = center.x - x, dz = center.y - z;
+                const float distance = dx * dx + dz * dz;
+                if (distance < bestDistance) { bestDistance = distance; bestX = cellX; bestZ = cellZ; }
+            }
+        }
+        if (bestX < 0) return;
+        targetX = bestX;
+        targetZ = bestZ;
+    }
 
     std::array<int, kInteriorCellCount> parents;
     parents.fill(-1);
@@ -122,7 +193,8 @@ void VillageInteriorState::SetMoveTarget(float x, float z) {
             const int nextX = currentX + static_cast<int>(direction.x);
             const int nextZ = currentZ + static_cast<int>(direction.y);
             if (nextX < 0 || nextX >= kInteriorGridSizeX || nextZ < 0 || nextZ >= kInteriorGridSizeZ ||
-                !IsInteriorCellWalkable(buildingKind, nextX, nextZ)) continue;
+                !IsInteriorCellWalkable(buildingKind, nextX, nextZ) ||
+                !IsInteriorSegmentWalkable(buildingKind, currentX, currentZ, nextX, nextZ)) continue;
             const int next = InteriorCellIndex(nextX, nextZ);
             if (parents[static_cast<std::size_t>(next)] >= 0) continue;
             parents[static_cast<std::size_t>(next)] = current;
@@ -167,7 +239,7 @@ void VillageInteriorState::Update(float deltaTime) {
     const float nextX = before.x + deltaX * ratio;
     const float nextZ = before.z + deltaZ * ratio;
 
-    if (std::fabs(nextX) <= 0.55f && before.z < 3.95f && nextZ >= 3.95f) {
+    if (std::fabs(nextX) <= 0.65f && before.z < 3.95f && nextZ >= 3.95f) {
         m_game->ExitVillageBuilding();
         return;
     }
@@ -191,7 +263,7 @@ void VillageInteriorState::Render() {
         ? village->BuildingNameKey(m_buildingIndex) : "village.building.home");
     const std::string hint = lang::Get("village.interior.exit_hint");
     const std::string movementHint = lang::Get("village.interior.move_hint");
-    const Rectangle button = { GetScreenWidth() * 0.5f - 126.0f, GetScreenHeight() - 76.0f, 252.0f, 48.0f };
+    const Rectangle button = { GetScreenWidth() * 0.5f - 210.0f, GetScreenHeight() - 76.0f, 420.0f, 48.0f };
     DrawRectangleRounded(button, 0.08f, 6, Color{ 18, 15, 15, 230 });
     DrawRectangleRoundedLines(button, 0.08f, 6, ui::theme::kGoldDim);
     ui::theme::DrawTextCentered(font, title.c_str(), GetScreenWidth() * 0.5f, 18.0f, 24.0f, ui::theme::kGoldBright);
@@ -233,12 +305,9 @@ void VillageInteriorState::Render() {
 }
 
 void VillageInteriorState::HandleInput() {
-    const Rectangle exitButton = { GetScreenWidth() * 0.5f - 126.0f, GetScreenHeight() - 76.0f, 252.0f, 48.0f };
-    if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back) ||
-        (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && CheckCollisionPointRec(GetMousePosition(), exitButton))) {
-        m_game->ExitVillageBuilding();
-        return;
-    }
+    // ESC apre la pausa (Game::HandleInput), non fa uscire:
+    // dall'interno si esce solo camminando fino alla porta a sud
+    // (vedi Update). Niente pulsante di uscita.
 
     Player* player = m_game->GetPlayer();
     Camera3DController* camera = m_game->GetCamera();
@@ -295,6 +364,13 @@ void VillageInteriorState::HandleInput() {
         0.0f,
         ray.position.z + ray.direction.z * floorDistance
     };
+    // Click sulla porta/soglia (anche appena oltre): cammina fino al
+    // varco a sud ed esci da li'. Altrove i muri fermano il click.
+    if (std::fabs(clickedFloor.x) <= 0.70f && clickedFloor.z >= 3.55f &&
+        clickedFloor.z <= 5.20f) {
+        SetMoveTarget(std::clamp(clickedFloor.x, -0.5f, 0.5f), 4.20f);
+        return;
+    }
     if (clickedFloor.x < -4.4f || clickedFloor.x > 4.4f ||
         clickedFloor.z < -4.4f || clickedFloor.z > 4.4f) return;
     SetMoveTarget(clickedFloor.x, clickedFloor.z);

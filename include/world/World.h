@@ -89,6 +89,9 @@ public:
     bool IsRoadTile(int worldX, int worldZ) const;
     bool GetRoadHeight(int worldX, int worldZ, int& outHeight) const;
     void SetRoadObstacles(const std::vector<Rectangle>& obstacles);
+    // Porte dei villaggi (centro -> punto fuori dal varco nelle mura):
+    // la rete stradale usa la porta come capo strada, non il centro.
+    void SetVillageGates(const std::vector<std::pair<Vector2, Vector2>>& gates);
     // Ostacolo stradale permanente (basamento di una boss tower): le strade
     // future lo aggirano, non ci passano sopra.
     void AddRoadObstacle(Rectangle obstacle);
@@ -138,6 +141,9 @@ private:
     float GetChunkDistanceSquared(int chunkX, int chunkZ, Vector3 centerPos) const;
     void BuildRoadEdge(int idxA, int idxB);
     bool IsTileBlockedForRoad(int worldX, int worldZ) const;
+    // Capo strada vero di un centro registrato: la porta del villaggio
+    // se c'e', altrimenti il punto stesso (torri/Stronghold).
+    Vector2 RoadEndpointFor(Vector2 center) const;
     static std::uint64_t RoadTileKey(int worldX, int worldZ) {
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(worldX)) << 32) |
                static_cast<std::uint32_t>(worldZ);
@@ -152,9 +158,10 @@ private:
     std::vector<Rectangle> m_roadObstacles;
     std::vector<Rectangle> m_extraRoadObstacles; // torri: mai sovrascritti
     std::vector<Vector2> m_villageCenters;
+    std::vector<std::pair<Vector2, Vector2>> m_villageGates; // centro -> porta
 
     std::vector<ChunkKey> pendingChunks;
-    static constexpr int MAX_CHUNKS_PER_FRAME = 1;
+    static constexpr int MAX_CHUNKS_PER_FRAME = 2;
 
     Vector3 m_lastPlayerPosition;
     int m_lastChunkX = 0;
@@ -173,7 +180,7 @@ private:
 
     // Streaming parameters: generation / render / unload separated for player-centered design
     static constexpr float CHUNK_UPDATE_INTERVAL = 0.5f;
-    static constexpr float CHUNK_LOAD_INTERVAL = 0.12f;
+    static constexpr float CHUNK_LOAD_INTERVAL = 0.04f;
     static constexpr float GENERATION_RADIUS = 3; // chunks around player to generate
     static constexpr float RENDER_RADIUS = 3;     // chunks visible
     static constexpr float UNLOAD_RADIUS = 5;     // chunks to unload (beyond this)
