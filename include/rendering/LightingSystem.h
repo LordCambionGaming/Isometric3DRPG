@@ -40,6 +40,12 @@ public:
 
     Shader GetShader() const { return m_lightingShader; }
 
+    // Grafica: qualita' 0 bassa 1 media 2 alta, F9 cicla in gioco.
+    // graphics.cfg (quality particles volumetric grade) se presente.
+    int GetQuality() const { return m_quality; }
+    void DrawSkyGradient(Camera3D camera);   // cielo HDRI procedurale 2D
+    void DrawParticles(Camera3D camera, Vector3 focus); // polvere/lucciole
+
     void InitShadows(int size = 2048);
 void BeginShadowPass(Vector3 focus);
 void EndShadowPass();
@@ -73,6 +79,13 @@ int m_locLightVP = -1, m_locShadowMap = -1, m_locShadowsOn = -1, m_locShadowTexe
     int m_locExposure = -1;
     int m_locViewPos = -1;
     int m_locShadowStrength = -1;
+    int m_locTime = -1, m_locQuality = -1, m_locResolution = -1;
+    int m_locGrade = -1, m_locVolumetric = -1;
+    int m_quality = 1;
+    bool m_particles = true;
+    float m_volumetric = 0.7f;
+    float m_grade = 0.8f;
+    bool m_settingsLoaded = false;
 
 };
 

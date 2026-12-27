@@ -2724,6 +2724,7 @@ void Game::Render() {
 
 }
 
+        if (worldVisible && m_lightingSystem) m_lightingSystem->DrawSkyGradient(camera);
         m_renderer->BeginMode3D(camera);
 
 
@@ -2819,6 +2820,8 @@ void Game::Render() {
 
 
         if (m_lightingSystem) m_lightingSystem->EndLightingMode();
+        if (worldVisible && m_lightingSystem)
+            m_lightingSystem->DrawParticles(camera, m_player ? m_player->GetPosition() : camera.target);
 
 
 

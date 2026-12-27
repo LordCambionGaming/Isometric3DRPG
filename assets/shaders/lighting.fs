@@ -31,10 +31,24 @@ uniform float fogDensity;
 uniform float fogStart;
 uniform float fogEnd;
 uniform float exposure;
+uniform float time;
+uniform int quality;      // 0 bassa 1 media 2 alta (F9)
+uniform vec2 resolution;
+uniform float gradeStrength;
+uniform float volumetricStrength;
 
 out vec4 finalColor;
 
 const float PI = 3.14159265;
+
+// Rumore procedurale (value noise + fbm) generato in shader: niente
+// texture da caricare. Serve per dettaglio materiali, normali,
+// roughness e AO finta da cavita'.
+float hash13(vec3 p){ p=fract(p*0.3183099+vec3(0.1,0.17,0.13)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vnoise(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(mix(hash13(i),hash13(i+vec3(1,0,0)),f.x),mix(hash13(i+vec3(0,1,0)),hash13(i+vec3(1,1,0)),f.x),f.y),
+               mix(mix(hash13(i+vec3(0,0,1)),hash13(i+vec3(1,0,1)),f.x),mix(hash13(i+vec3(0,1,1)),hash13(i+vec3(1,1,1)),f.x),f.y),f.z); }
+float fbm(vec3 p){ float a=0.5,s=0.0; for(int i=0;i<4;i++){ s+=a*vnoise(p); p=p*2.03+11.7; a*=0.5; } return s; }
 
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
@@ -67,13 +81,17 @@ float shadowFactor(vec3 N, vec3 L)
     vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 1.0;
     float bias = max(0.0030 * (1.0 - dot(N, L)), 0.0008);
-    float lit = 0.0;
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++) {
-            float d = texture(shadowMap, p.xy + vec2(x, y) * shadowTexel).r;
-            lit += (p.z - bias <= d) ? 1.0 : 0.0;
+    // Soft shadow PCF: raggio secondo qualita' (1=3x3, 2=5x5 morbida).
+    int rad = quality >= 2 ? 2 : 1;
+    float spread = quality >= 2 ? 1.6 : 1.0;
+    float lit = 0.0; float cnt = 0.0;
+    for (int x = -2; x <= 2; x++)
+        for (int y = -2; y <= 2; y++) {
+            if (abs(x) > rad || abs(y) > rad) continue;
+            float d = texture(shadowMap, p.xy + vec2(x, y) * shadowTexel * spread).r;
+            lit += (p.z - bias <= d) ? 1.0 : 0.0; cnt += 1.0;
         }
-    return lit / 9.0;
+    return lit / cnt;
 }
 
 void main()
@@ -88,10 +106,31 @@ void main()
     if (!gl_FrontFacing) N = -N;
 
     float rough = 0.75, metal = 0.0;
+    float ao = 1.0;
+    if (quality >= 1) {
+        // Dettaglio procedurale triplanare-ish sulle coordinate mondo:
+        // variazione albedo + normal map procedurale (gradiente fbm)
+        // + roughness map + AO da cavita' del rumore.
+        float n1 = fbm(fragPosition * 2.6);
+        float n2 = fbm(fragPosition * 11.0 + 7.0);
+        albedo *= 0.88 + 0.24 * n1;
+        albedo *= 0.94 + 0.12 * n2;
+        float e = 0.08;
+        vec3 grad = vec3(fbm(fragPosition*3.4+vec3(e,0,0))-n1,
+                         fbm(fragPosition*3.4+vec3(0,e,0))-n1,
+                         fbm(fragPosition*3.4+vec3(0,0,e))-n1) / e;
+        grad -= N * dot(grad, N);
+        N = normalize(N - grad * (quality >= 2 ? 0.10 : 0.06));
+        rough = clamp(0.55 + 0.45 * n2, 0.25, 1.0);
+        ao = clamp(0.72 + 0.38 * n1, 0.55, 1.0) * (0.82 + 0.18 * clamp(N.y,0.0,1.0));
+        // Acqua/superfici lisce blu e piatte: roughness bassa, riflesso.
+        float waterish = smoothstep(0.08,0.25,albedo.b-albedo.r) * smoothstep(0.75,0.95,N.y);
+        rough = mix(rough, 0.12, waterish);
+    }
 
     vec3 skyAmb    = toLinear(ambientColor) * ambientIntensity * 1.25;
     vec3 groundAmb = skyAmb * vec3(0.55, 0.48, 0.40);
-    vec3 ambient   = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo;
+    vec3 ambient   = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * ao;
 
     vec3 L = normalize(sunDirection);
     vec3 sun = toLinear(sunColor) * 2.6;
@@ -101,6 +140,21 @@ void main()
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
     float sunUp = clamp(sunDirection.y * 2.0 + 0.3, 0.0, 1.0);
     color += rim * 0.22 * (skyAmb * 1.6 + toLinear(sunColor) * 0.35 * sunUp) * mix(vec3(1.0), albedo, 0.5);
+
+    // SSS fake: wrap gia' in shade + retroilluminazione calda quando
+    // guardi verso il sole attraverso pelle/foglie (albedo calda).
+    float back = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+    float warmAlb = clamp(albedo.r - albedo.b, 0.0, 1.0);
+    color += back * warmAlb * toLinear(sunColor) * albedo * 0.35 * sh;
+    // Riflessione ambiente/planare finta: fresnel * gradiente cielo
+    // riflesso + glint sole. Sulle superfici piatte lisce (acqua)
+    // legge come riflesso planare del cielo, senza secondo render.
+    vec3 R = reflect(-V, N);
+    vec3 envCol = mix(groundAmb, skyAmb * 1.8, clamp(R.y*0.5+0.5,0.0,1.0));
+    float fres = pow(1.0 - max(dot(N,V),0.0), 5.0);
+    float reflAmt = mix(0.04, 0.85, fres) * (1.0 - rough) * (1.0 - rough);
+    color += envCol * reflAmt * mix(vec3(1.0), albedo, 0.35);
+    color += toLinear(sunColor) * pow(max(dot(R,L),0.0), 180.0) * (1.0-rough) * 1.4 * sh;
 
     for (int i = 0; i < lightsCount && i < MAX_LIGHTS; i++) {
         vec3 lv = lightPositions[i] - fragPosition;
@@ -124,7 +178,29 @@ void main()
     if (fogDensity > 0.0 && fogEnd > fogStart) {
         float dist = length(fragPosition - fragCamPos);
         float f = smoothstep(fogStart, fogEnd, dist);
-        color = mix(color, fogColor, clamp(f, 0.0, 1.0));
+        vec3 fogCol = fogColor;
+        if (volumetricStrength > 0.0) {
+            // Volumetrica finta: inscattering verso il sole + bande di
+            // rumore animate (shafts nella nebbia del crepuscolo).
+            vec3 viewDir = normalize(fragPosition - fragCamPos);
+            float sunAmt = pow(clamp(dot(viewDir, L)*0.5+0.5,0.0,1.0), 6.0);
+            float bands = fbm(fragPosition*0.16 + vec3(time*0.03,0.0,time*0.017));
+            fogCol += toLinear(sunColor) * sunAmt * (0.35+0.65*bands) * volumetricStrength;
+            f = clamp(f * (0.85 + 0.3*bands), 0.0, 1.0);
+        }
+        color = mix(color, fogCol, clamp(f, 0.0, 1.0));
+    }
+    // Color grade crepuscolo: vibrance, ombre calde, vignette.
+    if (gradeStrength > 0.0) {
+        float lum = dot(color, vec3(0.299,0.587,0.114));
+        color = mix(vec3(lum), color, 1.0 + 0.22*gradeStrength);
+        color += vec3(0.035,0.012,-0.02) * (1.0-lum) * gradeStrength;
+        color = mix(color, color*vec3(1.06,0.99,0.92), gradeStrength*0.6);
+        if (resolution.x > 0.0) {
+            vec2 uv = gl_FragCoord.xy / resolution;
+            float vig = smoothstep(0.95, 0.35, length(uv-0.5)*1.35);
+            color *= mix(1.0, vig, 0.38*gradeStrength);
+        }
     }
 
     finalColor = vec4(color, texel.a);

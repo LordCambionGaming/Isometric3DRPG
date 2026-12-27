@@ -4,6 +4,7 @@
 #include <rlgl.h>
 
 #include <raymath.h>
+#include <cstdio>
 namespace {
 
 struct Atmos { Vector3 sky; Vector3 amb; float ambI; };
@@ -135,6 +136,22 @@ void LightingSystem::Initialize() {
         m_locFogStart   = GetShaderLocation(m_lightingShader, "fogStart");
         m_locFogEnd     = GetShaderLocation(m_lightingShader, "fogEnd");
         m_locExposure   = GetShaderLocation(m_lightingShader, "exposure");
+        m_locTime = GetShaderLocation(m_lightingShader, "time");
+        m_locQuality = GetShaderLocation(m_lightingShader, "quality");
+        m_locResolution = GetShaderLocation(m_lightingShader, "resolution");
+        m_locGrade = GetShaderLocation(m_lightingShader, "gradeStrength");
+        m_locVolumetric = GetShaderLocation(m_lightingShader, "volumetricStrength");
+        if (!m_settingsLoaded) { // graphics.cfg: quality particles volumetric grade
+            m_settingsLoaded = true;
+            if (FILE* f = fopen("graphics.cfg", "r")) {
+                int q = m_quality, part = 1; float vol = m_volumetric, gr = m_grade;
+                if (fscanf(f, "%d %d %f %f", &q, &part, &vol, &gr) >= 1) {
+                    m_quality = q < 0 ? 0 : (q > 2 ? 2 : q);
+                    m_particles = part != 0; m_volumetric = vol; m_grade = gr;
+                }
+                fclose(f);
+            }
+        }
     
 }
 
@@ -229,6 +246,16 @@ void LightingSystem::BeginLightingMode(Vector3 cameraPos) {
     if (on) { rlActiveTextureSlot(10); rlEnableTexture(m_shadowRT.depth.id); rlActiveTextureSlot(0); }
     m_shadowsThisFrame = false;
 
+    if (IsKeyPressed(KEY_F9)) m_quality = (m_quality + 1) % 3;
+    if (IsKeyPressed(KEY_F10)) m_particles = !m_particles;
+    float tNow = (float)GetTime();
+    Vector2 res{ (float)GetScreenWidth(), (float)GetScreenHeight() };
+    float vol = m_quality == 0 ? 0.0f : m_volumetric;
+    if (m_locTime >= 0) SetShaderValue(m_lightingShader, m_locTime, &tNow, SHADER_UNIFORM_FLOAT);
+    if (m_locQuality >= 0) SetShaderValue(m_lightingShader, m_locQuality, &m_quality, SHADER_UNIFORM_INT);
+    if (m_locResolution >= 0) SetShaderValue(m_lightingShader, m_locResolution, &res, SHADER_UNIFORM_VEC2);
+    if (m_locGrade >= 0) SetShaderValue(m_lightingShader, m_locGrade, &m_grade, SHADER_UNIFORM_FLOAT);
+    if (m_locVolumetric >= 0) SetShaderValue(m_lightingShader, m_locVolumetric, &vol, SHADER_UNIFORM_FLOAT);
     BeginShaderMode(m_lightingShader);
 }
 
@@ -295,6 +322,82 @@ void LightingSystem::EndShadowPass() {
     rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);   // ripristina per la camera normale
     EndTextureMode();
     m_shadowsThisFrame = true;
+}
+
+// Cielo procedurale tipo HDRI: gradiente zenit-orizzonte dai colori
+// atmosfera, alone+disco sole proiettati, stelle di notte. 2D prima
+// del 3D: il terreno copre la parte bassa.
+void LightingSystem::DrawSkyGradient(Camera3D camera) {
+    const Atmos a = EvalAtmos(m_timeOfDay, m_sunReturn);
+    const SunInfo sun = EvalSun(m_timeOfDay, m_sunReturn);
+    auto col = [](Vector3 v, float mul) {
+        auto cl = [](float x){ return (unsigned char)(fminf(fmaxf(x,0.0f),1.0f)*255.0f); };
+        return Color{ cl(v.x*mul), cl(v.y*mul), cl(v.z*mul), 255 };
+    };
+    const int W = GetScreenWidth(), H = GetScreenHeight();
+    DrawRectangleGradientV(0, 0, W, H, col(a.sky, 0.55f), col(a.sky, 1.25f));
+    // Alone caldo all'orizzonte verso il sole.
+    Vector3 farPoint = Vector3Add(camera.position, Vector3Scale(sun.dir, 400.0f));
+    Vector2 sp = GetWorldToScreen(farPoint, camera);
+    if (sp.x > -300 && sp.x < W + 300 && sp.y > -300 && sp.y < H + 300) {
+        Color glow = col(sun.color, 1.0f);
+        for (int i = 6; i >= 1; --i)
+            DrawCircle((int)sp.x, (int)sp.y, 34.0f * i,
+                       Color{ glow.r, glow.g, glow.b, (unsigned char)(10 + (6 - i) * 9) });
+        DrawCircle((int)sp.x, (int)sp.y, 26.0f, Color{ 255, 240, 210, 235 });
+    }
+    // Stelle: punti deterministici, visibili di notte.
+    float night = 1.0f - SmoothStep(0.18f, 0.30f, m_timeOfDay) + SmoothStep(0.72f, 0.84f, m_timeOfDay);
+    if (night > 0.05f && m_quality >= 1) {
+        for (int i = 0; i < 220; ++i) {
+            unsigned int hsh = (unsigned int)i * 2654435761u;
+            int x = (int)(hsh % (unsigned int)W);
+            int y = (int)((hsh >> 11) % (unsigned int)(H * 2 / 3));
+            float tw = 0.6f + 0.4f * sinf((float)GetTime() * 2.0f + i);
+            DrawPixel(x, y, Color{ 255, 255, 255, (unsigned char)(170 * night * tw) });
+        }
+    }
+}
+
+// Particelle ambiente: polvere dorata di giorno/crepuscolo, lucciole
+// di notte. Quad billboard in un unico batch rlgl, posizioni da hash
+// deterministico intorno al player, deriva lenta col tempo.
+void LightingSystem::DrawParticles(Camera3D camera, Vector3 focus) {
+    if (!m_particles || m_quality == 0) return;
+    const int count = m_quality >= 2 ? 320 : 160;
+    const float t = (float)GetTime();
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, camera.up));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    float night = 1.0f - SmoothStep(0.18f, 0.30f, m_timeOfDay) + SmoothStep(0.72f, 0.84f, m_timeOfDay);
+    rlDisableDepthMask();
+    rlBegin(RL_QUADS);
+    for (int i = 0; i < count; ++i) {
+        unsigned int hsh = (unsigned int)i * 2246822519u;
+        auto rnd = [&](int shift){ return ((hsh >> shift) & 1023) / 1023.0f; };
+        float ang = rnd(0) * 6.2831f + t * 0.02f;
+        float rad = 2.0f + rnd(10) * 26.0f;
+        Vector3 p{ focus.x + cosf(ang) * rad + sinf(t * 0.5f + i) * 0.6f,
+                   focus.y + 0.3f + rnd(20) * 4.5f + sinf(t * 0.8f + i * 1.7f) * 0.35f,
+                   focus.z + sinf(ang) * rad + cosf(t * 0.4f + i) * 0.6f };
+        float pulse = night > 0.4f ? (0.35f + 0.65f * powf(0.5f + 0.5f * sinf(t * 2.2f + i * 2.3f), 3.0f)) : 0.55f;
+        unsigned char alpha = (unsigned char)(150 * pulse);
+        if (night > 0.4f) rlColor4ub(190, 255, 150, alpha);       // lucciole
+        else rlColor4ub(255, 214, 160, (unsigned char)(alpha * 0.7f)); // polvere dorata
+        float s = night > 0.4f ? 0.045f : 0.03f;
+        Vector3 a = Vector3Subtract(Vector3Subtract(p, Vector3Scale(right, s)), Vector3Scale(up, s));
+        Vector3 b = Vector3Subtract(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
+        Vector3 cc = Vector3Add(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
+        Vector3 d = Vector3Subtract(Vector3Add(p, Vector3Scale(right, s)), Vector3Scale(up, s));
+        // ordine quad: a-b-c-d attorno al centro
+        Vector3 q1 = a, q2 = b, q3 = cc;
+        Vector3 q4 = Vector3Add(Vector3Subtract(p, Vector3Scale(right, s)), Vector3Scale(up, s));
+        (void)d;
+        rlVertex3f(q1.x, q1.y, q1.z); rlVertex3f(q2.x, q2.y, q2.z);
+        rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q4.x, q4.y, q4.z);
+    }
+    rlEnd();
+    rlEnableDepthMask();
 }
 
 } // namespace core
