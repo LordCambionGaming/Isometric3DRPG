@@ -313,6 +313,9 @@ void DungeonState::Enter() {
     m_hasAction = true;
     m_stealth = false;
     m_stealthCooldown = 0.0f;
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
+    SnapshotTurnStart();
     m_gateAnim = -1.0f;
     g_gateAnimT = -1.0f;
     for (bool& checked : m_trapChecked) checked = false;
@@ -424,10 +427,35 @@ Mob* DungeonState::NearestLivingEnemy() const {
     return nearest;
 }
 
+void DungeonState::SnapshotTurnStart() {
+    if (Player* player = m_game->GetPlayer())
+        m_turnStartPos = player->GetPosition();
+    m_turnStartFloor = m_floor;
+    m_turnStartMoves = m_movesLeft;
+}
+
+// Annulla passi: solo se hai mosso in questo turno, sullo stesso piano,
+// e non hai ancora attaccato (azione ancora disponibile).
+void DungeonState::UndoMoves() {
+    Player* player = m_game->GetPlayer();
+    if (!player || m_turnPhase != TurnPhase::PlayerTurn || !m_hasAction) return;
+    if (m_floor != m_turnStartFloor) return;
+    if (m_movesLeft >= m_turnStartMoves &&
+        Vector3Distance(player->GetPosition(), m_turnStartPos) < 0.01f) return;
+    m_path.clear(); m_pathIndex = 0; m_moving = false;
+    m_pendingTarget = nullptr; m_pendingStair = 0;
+    player->StopMovement(m_turnStartPos);
+    m_movesLeft = m_turnStartMoves;
+    AddLog(lang::Get("dungeon.undo_done"));
+}
+
 void DungeonState::BeginPlayerTurn() {
     m_turnPhase = TurnPhase::PlayerTurn;
     m_movesLeft = kMovesPerTurn;
     m_hasAction = true;
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
+    SnapshotTurnStart();
     m_pendingTarget = nullptr;
     if (m_pendingStair != 0) { // stavi andando alle scale: continua
         StartStairTravel(m_pendingStair > 0);
@@ -677,14 +705,19 @@ void DungeonState::GoToFloor(int floor, bool arrivingFromBelow) {
     m_pathIndex = 0;
     m_moving = false;
     m_pendingTarget = nullptr;
-    m_turnPhase = TurnPhase::PlayerTurn;
-    m_movesLeft = kMovesPerTurn;
-    m_hasAction = true;
+    // Niente reset turno cambiando piano: passi e azione restano quelli
+    // di prima delle scale (chiude l'exploit attacca-scendi-risali).
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
+    SnapshotTurnStart();
     m_trapChecked[static_cast<std::size_t>(floor)] = false;
     if (Camera3DController* camera = m_game->GetCamera())
         camera->CenterOn({ spawn.x, 0.8f, spawn.z });
     AddLog(lang::Get("dungeon.floor_label") + std::to_string(floor + 1) +
            " / " + std::to_string(kFloors));
+    if (m_turnPhase == TurnPhase::PlayerTurn && CombatActive() &&
+        m_movesLeft <= 0 && !m_hasAction)
+        BeginEnemyTurn();
 }
 
 void DungeonState::InteractNearby() {
@@ -996,6 +1029,15 @@ void DungeonState::TryStealth() {
     if (m_stealthCooldown > 0.0f) {
         SetStatus(lang::Get("dungeon.stealth_wait"), 1.6f);
         return;
+    }
+    // In faccia a un nemico non ci si nasconde: entro 2.2 m ti vede.
+    // Allontanati (o gira largo) e riprova.
+    for (const DungeonEnemy& e : m_enemies) {
+        if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
+        if (Vector3Distance(player->GetPosition(), e.mob->GetPosition()) <= 2.2f) {
+            AddLog(lang::Get("dungeon.stealth_too_close"));
+            return;
+        }
     }
     const int tier = m_game->DungeonTowerTier(m_towerIndex);
     int dc = 10 + tier + m_floor;
@@ -1317,15 +1359,16 @@ void DungeonState::Update(float deltaTime) {
 }
 
 
-// Barra azioni: sei pulsanti sempre visibili in basso, cliccabili.
-// id: 0 Attacca, 1 Usa/Sali/Scendi, 2 Furtivita', 3 Inventario,
-//     4 Fine turno, 5 Esci dal portone.
-std::vector<DungeonState::ActionButton> DungeonState::ActionButtons() const {
-    const float sw = static_cast<float>(GetScreenWidth());
-    const float sh = static_cast<float>(GetScreenHeight());
-    const bool playerTurn = m_turnPhase == TurnPhase::PlayerTurn;
+// Box-menu ancorata al player: opzioni testuali cliccabili, niente
+// barra in basso ne' icone. La box si ribalta a sinistra se a destra
+// non ci sta, e resta sempre dentro lo schermo.
+std::vector<DungeonState::ActionButton> DungeonState::PlayerMenuOptions() const {
+    if (!m_playerMenuOpen) return {};
     Player* player = m_game->GetPlayer();
-    const Vector3 p = player ? player->GetPosition() : Vector3{};
+    Camera3DController* camera = m_game->GetCamera();
+    if (!player || !camera) return {};
+    const bool playerTurn = m_turnPhase == TurnPhase::PlayerTurn;
+    const Vector3 p = player->GetPosition();
     const int maxCell = kMaxCell[static_cast<std::size_t>(m_floor)];
     const bool atDoor = m_floor == 0 &&
         std::hypot(p.x, p.z - static_cast<float>(maxCell)) <= 2.4f;
@@ -1334,28 +1377,60 @@ std::vector<DungeonState::ActionButton> DungeonState::ActionButtons() const {
         useLabel = lang::Get("dungeon.btn_up");
     else if (m_floor > 0 && NearStair(m_floor, kDownSide[static_cast<std::size_t>(m_floor)], false, p.x, p.z))
         useLabel = lang::Get("dungeon.btn_down");
-    else if (atDoor)
-        useLabel = lang::Get("dungeon.btn_exit");
-    const bool canUse = !CurrentPrompt().empty();
-    const float gap = 12.0f;
-    const float bw = std::min(158.0f, (sw - 64.0f - 5.0f * gap) / 6.0f);
-    const float bh = 62.0f;
-    const float total = 6.0f * bw + 5.0f * gap;
-    const float x0 = sw * 0.5f - total * 0.5f;
-    const float y = sh - 78.0f;
-    auto rect = [&](int i) {
-        return Rectangle{ x0 + i * (bw + gap), y, bw, bh };
-    };
+    const bool canUse = !CurrentPrompt().empty() && !atDoor;
+    const bool canUndo = playerTurn && m_hasAction &&
+        m_floor == m_turnStartFloor &&
+        (m_movesLeft < m_turnStartMoves ||
+         Vector3Distance(p, m_turnStartPos) > 0.01f);
+
+    struct Row { int id; bool enabled; std::string label; };
+    std::vector<Row> rows;
+    if (canUse) rows.push_back({ 1, playerTurn, useLabel });
+    rows.push_back({ 2, playerTurn && m_stealthCooldown <= 0.0f,
+                     lang::Get("dungeon.btn_stealth") });
+    rows.push_back({ 6, canUndo, lang::Get("dungeon.btn_undo") });
+    rows.push_back({ 3, true, lang::Get("dungeon.btn_inventory") });
+    rows.push_back({ 4, playerTurn && CombatActive(),
+                     lang::Get("dungeon.end_turn") });
+    if (atDoor) rows.push_back({ 5, playerTurn, lang::Get("dungeon.btn_exit") });
+
+    const float bw = 210.0f, bh = 36.0f;
+    const Vector2 anchor = GetWorldToScreen(
+        { p.x, p.y + 1.9f, p.z }, camera->GetCamera());
+    float x = anchor.x + 46.0f;
+    if (x + bw > GetScreenWidth() - 12.0f) x = anchor.x - 46.0f - bw;
+    float y = anchor.y - bh * static_cast<float>(rows.size()) * 0.5f;
+    y = std::clamp(y, 92.0f,
+                   GetScreenHeight() - 16.0f - bh * static_cast<float>(rows.size()));
+    std::vector<ActionButton> out;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        out.push_back({ { x, y + bh * static_cast<float>(i), bw, bh },
+                        rows[i].id, rows[i].enabled, rows[i].label });
+    return out;
+}
+
+// Box-menu ancorata al nemico cliccato: intestazione nome/HP e tastino
+// Attacca. Attacca spento se azione gia' usata o turno nemici.
+std::vector<DungeonState::ActionButton> DungeonState::EnemyMenuOptions() const {
+    if (!m_enemyMenuMob || !m_enemyMenuMob->IsAlive()) return {};
+    Camera3DController* camera = m_game->GetCamera();
+    if (!camera) return {};
+    const Vector3 p = m_enemyMenuMob->GetPosition();
+    const float bw = 210.0f, bh = 36.0f;
+    const Vector2 anchor = GetWorldToScreen(
+        { p.x, p.y + 1.9f, p.z }, camera->GetCamera());
+    float x = anchor.x + 46.0f;
+    if (x + bw > GetScreenWidth() - 12.0f) x = anchor.x - 46.0f - bw;
+    float y = anchor.y - bh;
+    y = std::clamp(y, 92.0f, GetScreenHeight() - 16.0f - bh * 2.0f);
+    const bool canAttack = m_turnPhase == TurnPhase::PlayerTurn && m_hasAction;
     return {
-        { rect(0), 0, playerTurn && m_hasAction && NearestLivingEnemy() != nullptr,
+        { { x, y, bw, bh }, 0, false,
+          m_enemyMenuMob->GetName() + "  " +
+              std::to_string(std::max(0, m_enemyMenuMob->GetCurrentHP())) +
+              "/" + std::to_string(m_enemyMenuMob->GetMaxHP()) + " HP" },
+        { { x, y + bh, bw, bh }, 7, canAttack,
           lang::Get("dungeon.btn_attack") },
-        { rect(1), 1, playerTurn && canUse, useLabel },
-        { rect(2), 2, playerTurn && m_stealthCooldown <= 0.0f,
-          lang::Get("dungeon.btn_stealth") },
-        { rect(3), 3, true, lang::Get("dungeon.btn_inventory") },
-        { rect(4), 4, playerTurn && CombatActive(),
-          lang::Get("dungeon.end_turn") },
-        { rect(5), 5, playerTurn && atDoor, lang::Get("dungeon.btn_exit") },
     };
 }
 
@@ -1469,98 +1544,58 @@ void DungeonState::Render() {
                                     20.0f, ui::theme::kGoldBright);
     }
 
-    // Azioni come carte/piastre singole, stesso linguaggio outline dei
-    // suoi pannelli personaggio: doppio bordo oro, angoli a rombo,
-    // casella-icona come gli slot inventario, hover che solleva la
-    // carta e accende l'outline. Nessuna barra nera dietro.
+    // Box-menu sul player: cornice gialla come la box dei nemici,
+    // fondo scuro trasparente, opzioni testuali. Niente menu in basso.
     {
-        const auto buttons = ActionButtons();
-        const Vector2 mouse = GetMousePosition();
-        for (const ActionButton& b : buttons) {
-            const bool hover = b.enabled && CheckCollisionPointRec(mouse, b.rect);
-            const bool active = b.enabled &&
-                ((b.id == 1 && !prompt.empty()) || (b.id == 2 && m_stealth));
-            Rectangle card = b.rect;
-            if (hover) card.y -= 4.0f;
-            if (hover)
-                DrawRectangleLinesEx({ card.x - 3.0f, card.y - 3.0f,
-                                       card.width + 6.0f, card.height + 6.0f },
-                                     1.0f, Fade(ui::theme::kGoldBright, 0.55f));
-            const Color outer = !b.enabled ? Fade(ui::theme::kGoldDim, 0.38f)
-                              : hover || active ? ui::theme::kGoldBright
-                                                : ui::theme::kGoldDim;
-            const Color inner = !b.enabled ? Fade(ui::theme::kGoldDim, 0.22f)
-                              : hover || active
-                                  ? Fade(ui::theme::kGoldBright, 0.75f)
-                                  : Fade(ui::theme::kGold, 0.45f);
-            const Color fill = !b.enabled ? Color{ 26, 23, 24, 225 }
-                             : hover ? Color{ 82, 58, 30, 248 }
-                             : active ? Color{ 68, 48, 28, 248 }
-                                      : Color{ 44, 32, 26, 242 };
-            plaque(card, outer, inner, fill);
-
-            // Casella icona: slot inventario in miniatura, doppio outline.
-            const Rectangle slot = { card.x + 10.0f, card.y + 12.0f, 38.0f, 38.0f };
-            DrawRectangleRec(slot, b.enabled ? Color{ 20, 16, 14, 235 }
-                                             : Color{ 18, 17, 18, 220 });
-            DrawRectangleLinesEx(slot, hover ? 2.5f : 1.5f, outer);
-            DrawRectangleLinesEx({ slot.x + 2.0f, slot.y + 2.0f,
-                                   slot.width - 4.0f, slot.height - 4.0f },
-                                 1.0f, inner);
-            const Color ink = b.enabled ? ui::theme::kGoldBright
-                                        : Color{ 118, 110, 100, 255 };
-            const float ix = slot.x + slot.width * 0.5f;
-            const float iy = slot.y + slot.height * 0.5f;
-            switch (b.id) {
-                case 0: // spada diagonale con guardia
-                    DrawLineEx({ ix - 9.0f, iy + 10.0f }, { ix + 10.0f, iy - 11.0f }, 3.0f, ink);
-                    DrawLineEx({ ix - 11.0f, iy + 4.0f }, { ix - 3.0f, iy + 12.0f }, 3.0f, ink);
-                    DrawCircleV({ ix - 11.0f, iy + 12.0f }, 2.5f, ink);
-                    break;
-                case 1: // gradini
-                    DrawLineEx({ ix - 12.0f, iy + 11.0f }, { ix - 4.0f, iy + 11.0f }, 3.0f, ink);
-                    DrawLineEx({ ix - 4.0f, iy + 11.0f }, { ix - 4.0f, iy + 3.0f }, 3.0f, ink);
-                    DrawLineEx({ ix - 4.0f, iy + 3.0f }, { ix + 4.0f, iy + 3.0f }, 3.0f, ink);
-                    DrawLineEx({ ix + 4.0f, iy + 3.0f }, { ix + 4.0f, iy - 5.0f }, 3.0f, ink);
-                    DrawLineEx({ ix + 4.0f, iy - 5.0f }, { ix + 12.0f, iy - 5.0f }, 3.0f, ink);
-                    break;
-                case 2: // occhio furtivo
-                    DrawPolyLines({ ix, iy }, 4, 14.0f, 0.0f, ink);
-                    DrawCircleV({ ix, iy }, 4.0f, ink);
-                    break;
-                case 3: // zaino
-                    DrawRectangleLinesEx({ ix - 9.0f, iy - 11.0f, 18.0f, 23.0f }, 2.5f, ink);
-                    DrawLineEx({ ix - 9.0f, iy - 3.0f }, { ix + 9.0f, iy - 3.0f }, 2.0f, ink);
-                    DrawRectangleLinesEx({ ix - 4.0f, iy + 3.0f, 8.0f, 6.0f }, 1.5f, ink);
-                    break;
-                case 4: // clessidra fine turno
-                    DrawTriangleLines({ ix - 9.0f, iy - 12.0f }, { ix + 9.0f, iy - 12.0f },
-                                      { ix, iy }, ink);
-                    DrawTriangleLines({ ix - 9.0f, iy + 12.0f }, { ix + 9.0f, iy + 12.0f },
-                                      { ix, iy }, ink);
-                    break;
-                default: // portone / uscita
-                    DrawRectangleLinesEx({ ix - 8.0f, iy - 12.0f, 16.0f, 24.0f }, 2.5f, ink);
-                    DrawLineEx({ ix, iy - 12.0f }, { ix, iy + 12.0f }, 1.5f, ink);
-                    DrawCircleV({ ix + 4.0f, iy }, 2.0f, ink);
-                    break;
+        const auto options = PlayerMenuOptions();
+        if (!options.empty()) {
+            const Vector2 mouse = GetMousePosition();
+            const Rectangle box = { options.front().rect.x - 6.0f,
+                                    options.front().rect.y - 6.0f,
+                                    options.front().rect.width + 12.0f,
+                                    options.back().rect.y + options.back().rect.height -
+                                        options.front().rect.y + 12.0f };
+            DrawRectangleRec(box, Color{ 14, 12, 14, 225 });
+            DrawRectangleLinesEx(box, 2.0f, YELLOW);
+            for (const ActionButton& b : options) {
+                const bool hover = b.enabled &&
+                    CheckCollisionPointRec(mouse, b.rect);
+                const bool active = b.id == 2 && m_stealth;
+                if (hover || active)
+                    DrawRectangleLinesEx(b.rect, 1.5f, YELLOW);
+                ui::theme::DrawTextCentered(
+                    font, b.label.c_str(),
+                    b.rect.x + b.rect.width * 0.5f, b.rect.y + 8.0f, 18.0f,
+                    !b.enabled ? Color{ 122, 114, 104, 255 }
+                    : hover || active ? ui::theme::kGoldBright
+                                      : ui::theme::kBone);
             }
+        }
+    }
 
-            // Testo accanto all'icona, rimpicciolito finche' ci sta.
-            const float textX = slot.x + slot.width + 9.0f;
-            const float textW = card.x + card.width - textX - 9.0f;
-            float size = 17.0f;
-            while (size > 11.0f &&
-                   MeasureTextEx(font, b.label.c_str(), size, size / 10.0f).x > textW)
-                size -= 1.0f;
-            DrawTextEx(font, b.label.c_str(),
-                       { textX + 2.0f, card.y + (card.height - size) * 0.5f + 2.0f },
-                       size, size / 10.0f, Fade(BLACK, 0.8f));
-            DrawTextEx(font, b.label.c_str(),
-                       { textX, card.y + (card.height - size) * 0.5f },
-                       size, size / 10.0f,
-                       b.enabled ? ui::theme::kBone
-                                 : Color{ 122, 114, 104, 255 });
+    // Box-menu sul nemico: stessa cornice gialla della box player.
+    {
+        const auto options = EnemyMenuOptions();
+        if (!options.empty()) {
+            const Vector2 mouse = GetMousePosition();
+            const Rectangle box = { options.front().rect.x - 6.0f,
+                                    options.front().rect.y - 6.0f,
+                                    options.front().rect.width + 12.0f,
+                                    options.back().rect.y + options.back().rect.height -
+                                        options.front().rect.y + 12.0f };
+            DrawRectangleRec(box, Color{ 14, 12, 14, 225 });
+            DrawRectangleLinesEx(box, 2.0f, YELLOW);
+            for (const ActionButton& b : options) {
+                const bool hover = b.enabled &&
+                    CheckCollisionPointRec(mouse, b.rect);
+                if (hover) DrawRectangleLinesEx(b.rect, 1.5f, YELLOW);
+                ui::theme::DrawTextCentered(
+                    font, b.label.c_str(),
+                    b.rect.x + b.rect.width * 0.5f, b.rect.y + 8.0f, 18.0f,
+                    b.id == 0 ? ui::theme::kGoldBright
+                    : !b.enabled ? Color{ 122, 114, 104, 255 }
+                    : hover ? ui::theme::kGoldBright : ui::theme::kBone);
+            }
         }
     }
 
@@ -1588,40 +1623,98 @@ void DungeonState::HandleInput() {
     }
     if (IsKeyPressed(KEY_C)) { TryStealth(); return; }
     if (m_turnPhase != TurnPhase::PlayerTurn) {
-        if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON))
-            for (const ActionButton& b : ActionButtons())
+        if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+            for (const ActionButton& b : PlayerMenuOptions())
                 if (b.id == 3 && b.enabled &&
-                    CheckCollisionPointRec(GetMousePosition(), b.rect))
+                    CheckCollisionPointRec(GetMousePosition(), b.rect)) {
+                    m_playerMenuOpen = false;
                     m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game));
+                    return;
+                }
+            if (m_enemyMenuMob) { // menu nemico: Attacca spento, fuori chiude
+                for (const ActionButton& b : EnemyMenuOptions())
+                    if (CheckCollisionPointRec(GetMousePosition(), b.rect))
+                        return;
+                m_enemyMenuMob = nullptr;
+                return;
+            }
+            if (Camera3DController* cam = m_game->GetCamera()) {
+                Player* pl = m_game->GetPlayer();
+                const Ray r = GetMouseRay(GetMousePosition(), cam->GetCamera());
+                for (DungeonEnemy& e : m_enemies) {
+                    if (e.floor != m_floor || !e.mob || !e.mob->IsAttackable())
+                        continue;
+                    if (GetRayCollisionBox(r, e.mob->GetBounds()).hit) {
+                        m_enemyMenuMob = e.mob.get();
+                        m_playerMenuOpen = false;
+                        return;
+                    }
+                }
+                if (pl) {
+                    const Vector3 pp = pl->GetPosition();
+                    const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                              { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+                    if (GetRayCollisionBox(r, box).hit)
+                        m_playerMenuOpen = !m_playerMenuOpen;
+                    else
+                        m_playerMenuOpen = false;
+                }
+            }
+        }
         return;
     }
     if (IsKeyPressed(KEY_SPACE) && CombatActive()) { BeginEnemyTurn(); return; }
     if (IsKeyPressed(KEY_E)) { InteractNearby(); return; }
-    if (IsKeyPressed(KEY_F) && m_hasAction && CombatActive()) {
-        if (Mob* nearest = NearestLivingEnemy()) AttackMob(nearest);
+    if (!IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) return;
+    if (m_enemyMenuMob) {
+        for (const ActionButton& b : EnemyMenuOptions()) {
+            if (!CheckCollisionPointRec(GetMousePosition(), b.rect)) continue;
+            if (b.id != 7) return; // intestazione: menu resta aperto
+            if (!b.enabled) return; // Attacca spento: menu resta aperto
+            Mob* target = m_enemyMenuMob;
+            m_enemyMenuMob = nullptr;
+            AttackMob(target); // avvicinamento esistente se lontano
+            return;
+        }
+        m_enemyMenuMob = nullptr; // clic fuori: chiudi senza attaccare
         return;
     }
-    if (!IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) return;
-    for (const ActionButton& b : ActionButtons()) {
-        if (!CheckCollisionPointRec(GetMousePosition(), b.rect)) continue;
-        if (!b.enabled) return; // pulsante spento: il clic non passa oltre
-        switch (b.id) {
-            case 0: if (Mob* nearest = NearestLivingEnemy()) AttackMob(nearest); break;
-            case 1: InteractNearby(); break;
-            case 2: TryStealth(); break;
-            case 3: m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game)); break;
-            case 4: BeginEnemyTurn(); break;
-            case 5: InteractNearby(); break; // esci dal portone
+    if (m_playerMenuOpen) {
+        for (const ActionButton& b : PlayerMenuOptions()) {
+            if (!CheckCollisionPointRec(GetMousePosition(), b.rect)) continue;
+            if (!b.enabled) return; // voce spenta: menu resta aperto
+            m_playerMenuOpen = false;
+            switch (b.id) {
+                case 1: InteractNearby(); break;
+                case 2: TryStealth(); break;
+                case 3: m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game)); break;
+                case 4: BeginEnemyTurn(); break;
+                case 5: InteractNearby(); break; // esci dal portone
+                case 6: UndoMoves(); break;
+            }
+            return;
         }
+        m_playerMenuOpen = false; // clic fuori: chiudi senza muoverti
         return;
     }
     Camera3DController* camera = m_game->GetCamera();
     if (!camera) return;
     const Ray ray = GetMouseRay(GetMousePosition(), camera->GetCamera());
+    if (Player* pl = m_game->GetPlayer()) {
+        const Vector3 pp = pl->GetPosition();
+        const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                  { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+        if (GetRayCollisionBox(ray, box).hit) {
+            m_playerMenuOpen = true;
+            m_enemyMenuMob = nullptr;
+            return;
+        }
+    }
     for (DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAttackable()) continue;
         if (GetRayCollisionBox(ray, e.mob->GetBounds()).hit) {
-            AttackMob(e.mob.get());
+            m_enemyMenuMob = e.mob.get(); // menu con tastino Attacca
+            m_playerMenuOpen = false;
             return;
         }
     }
@@ -2070,8 +2163,20 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
 void DungeonState::RenderEnemies(const Camera3D& camera) {
     // Mostri sullo stesso human base del player: posa e colori per
     // nemico, applicati e disegnati uno alla volta (modello condiviso).
+    const Ray ray = GetMouseRay(GetMousePosition(), camera);
     for (const DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
         e.mob->Render(camera);
+        if (m_enemyMenuMob == e.mob.get() ||
+            GetRayCollisionBox(ray, e.mob->GetBounds()).hit)
+            DrawBoundingBox(e.mob->GetBounds(), YELLOW);
+    }
+    // Stessa box gialla sul player in hover o a menu aperto.
+    if (Player* player = m_game->GetPlayer()) {
+        const Vector3 pp = player->GetPosition();
+        const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                  { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+        if (m_playerMenuOpen || GetRayCollisionBox(ray, box).hit)
+            DrawBoundingBox(box, YELLOW);
     }
 }

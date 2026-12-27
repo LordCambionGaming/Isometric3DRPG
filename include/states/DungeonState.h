@@ -59,10 +59,23 @@ private:
     std::vector<Vector3> m_enemyPath;
     std::size_t m_enemyPathIndex = 0;
     int m_enemyPhase = 0; // 0 prepara, 1 cammina, 2 attacca
-    // Barra azioni cliccabile in basso: il click e' la via principale,
-    // la tastiera resta solo scorciatoia.
+    // Box-menu sul player (idea lordcambion): stessa box gialla dei
+    // nemici, click sul player apre le opzioni ancorate a lui.
+    // Niente menu in basso. id: 1 Usa contestuale, 2 Furtivita',
+    // 3 Inventario, 4 Fine turno, 5 Esci, 6 Annulla passi.
     struct ActionButton { Rectangle rect; int id; bool enabled; std::string label; };
-    std::vector<ActionButton> ActionButtons() const;
+    std::vector<ActionButton> PlayerMenuOptions() const;
+    bool m_playerMenuOpen = false;
+    // Box-menu sul nemico: click sul nemico la apre (nome/HP + tastino
+    // Attacca), solo il click su Attacca esegue l'attacco.
+    std::vector<ActionButton> EnemyMenuOptions() const;
+    Mob* m_enemyMenuMob = nullptr;
+    // Snapshot inizio turno per Annulla passi.
+    Vector3 m_turnStartPos{};
+    int m_turnStartFloor = 0;
+    int m_turnStartMoves = 5;
+    void SnapshotTurnStart();
+    void UndoMoves();
 
     std::vector<DungeonEnemy> m_enemies;
     std::vector<Vector3> m_path;
