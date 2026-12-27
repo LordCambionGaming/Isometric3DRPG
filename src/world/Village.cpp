@@ -18,6 +18,7 @@
 
 #include <cstdint>
 
+#include <cstring>
 #include <fstream>
 
 #include <limits>
@@ -406,6 +407,615 @@ void DrawLitCube(Vector3 position, float width, float height, float depth, Color
     DrawModelEx(g_litCubeModel, position, Vector3{ 0.0f, 1.0f, 0.0f }, 0.0f, Vector3{ width, height, depth }, color);
 }
 
+// --- Stendardi low-poly procedurali delle tre fazioni ---
+// Alba Cremisi (0): rosso con punta a lancia, sole e gallo.
+// Marea Lunare (1): turchese con sfera, falce di luna, stella e onde.
+// Eclisse Dorata (2): viola con sfera, eclissi solare dorata e stelle.
+namespace {
+
+constexpr float kBannerCrossbarY = 2.74f;
+constexpr float kBannerClothTopY = -0.08f;
+constexpr float kBannerClothBotY = -2.28f;
+constexpr float kBannerNotchY    = -1.78f;
+constexpr float kBannerHalfW     = 0.72f;
+constexpr float kBannerHalfThick = 0.032f;
+constexpr float kBannerClothOffZ = 0.165f; // offset davanti al palo (r<=0.095) e alla staffa (0.115): zero compenetrazione
+
+Color ShadeColor(Color c, int delta) {
+    auto cl = [](int v) -> unsigned char {
+        return static_cast<unsigned char>(v < 0 ? 0 : (v > 255 ? 255 : v));
+    };
+    return Color{ cl(c.r + delta), cl(c.g + delta), cl(c.b + delta), c.a };
+}
+
+float FacetHash(int a, int b, int c) {
+    std::uint32_t h = static_cast<std::uint32_t>(a * 73856093) ^
+                      static_cast<std::uint32_t>(b * 19349663) ^
+                      static_cast<std::uint32_t>(c * 83492791);
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+}
+
+struct BannerMeshBuilder {
+    std::vector<float> verts;
+    std::vector<float> norms;
+    std::vector<float> uvs;
+    std::vector<unsigned char> cols;
+
+    void PushVert(Vector3 v, Vector3 n, Color c) {
+        verts.push_back(v.x); verts.push_back(v.y); verts.push_back(v.z);
+        norms.push_back(n.x); norms.push_back(n.y); norms.push_back(n.z);
+        uvs.push_back(0.0f);  uvs.push_back(0.0f);
+        cols.push_back(c.r);  cols.push_back(c.g);  cols.push_back(c.b); cols.push_back(c.a);
+    }
+
+    void AddTri(Vector3 a, Vector3 b, Vector3 c, Color col) {
+        Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+        const float len = Vector3Length(n);
+        if (len < 1e-6f) return;
+        n = Vector3Scale(n, 1.0f / len);
+        PushVert(a, n, col);
+        PushVert(b, n, col);
+        PushVert(c, n, col);
+    }
+
+    void AddTriFacing(Vector3 a, Vector3 b, Vector3 c, Vector3 desiredNormal, Color col) {
+        Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+        if (Vector3DotProduct(n, desiredNormal) < 0.0f) std::swap(b, c);
+        AddTri(a, b, c, col);
+    }
+
+    void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col) {
+        AddTri(a, b, c, col);
+        AddTri(a, c, d, col);
+    }
+
+    void AddBox(Vector3 center, Vector3 size, Color col) {
+        const float hx = size.x * 0.5f, hy = size.y * 0.5f, hz = size.z * 0.5f;
+        const Vector3 p000{ center.x - hx, center.y - hy, center.z - hz };
+        const Vector3 p100{ center.x + hx, center.y - hy, center.z - hz };
+        const Vector3 p110{ center.x + hx, center.y + hy, center.z - hz };
+        const Vector3 p010{ center.x - hx, center.y + hy, center.z - hz };
+        const Vector3 p001{ center.x - hx, center.y - hy, center.z + hz };
+        const Vector3 p101{ center.x + hx, center.y - hy, center.z + hz };
+        const Vector3 p111{ center.x + hx, center.y + hy, center.z + hz };
+        const Vector3 p011{ center.x - hx, center.y + hy, center.z + hz };
+        AddQuad(p001, p101, p111, p011, ShadeColor(col, 6));   // +Z
+        AddQuad(p100, p000, p010, p110, ShadeColor(col, -6));  // -Z
+        AddQuad(p101, p100, p110, p111, ShadeColor(col, 3));   // +X
+        AddQuad(p000, p001, p011, p010, ShadeColor(col, -4));  // -X
+        AddQuad(p011, p111, p110, p010, ShadeColor(col, 12));  // +Y
+        AddQuad(p000, p100, p101, p001, ShadeColor(col, -12)); // -Y
+    }
+
+    void AddCylinder(Vector3 p0, Vector3 p1, float r0, float r1, int sides,
+                     Color baseCol, bool cap0 = true, bool cap1 = true) {
+        Vector3 axis = Vector3Subtract(p1, p0);
+        const float len = Vector3Length(axis);
+        if (len < 1e-5f) return;
+        axis = Vector3Scale(axis, 1.0f / len);
+        const Vector3 ref = std::fabs(axis.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+        const Vector3 u = Vector3Normalize(Vector3CrossProduct(ref, axis));
+        const Vector3 v = Vector3CrossProduct(axis, u);
+
+        auto ringPt = [&](Vector3 center, float r, float ang) {
+            return Vector3Add(center, Vector3Add(Vector3Scale(u, std::cos(ang) * r),
+                                                 Vector3Scale(v, std::sin(ang) * r)));
+        };
+
+        for (int i = 0; i < sides; ++i) {
+            const float a0 = (static_cast<float>(i) / sides) * 2.0f * PI;
+            const float a1 = (static_cast<float>(i + 1) / sides) * 2.0f * PI;
+            const Vector3 b0 = ringPt(p0, r0, a0);
+            const Vector3 b1 = ringPt(p0, r0, a1);
+            const Vector3 t0 = ringPt(p1, r1, a0);
+            const Vector3 t1 = ringPt(p1, r1, a1);
+            const int jitter = static_cast<int>((FacetHash(i, sides, static_cast<int>(p0.y * 100)) - 0.5f) * 20.0f);
+            const Color fc = ShadeColor(baseCol, jitter);
+            if (r0 > 1e-4f && r1 > 1e-4f) {
+                AddQuad(b0, b1, t1, t0, fc);
+            } else if (r0 > 1e-4f) {
+                AddTri(b0, b1, p1, fc);
+            } else if (r1 > 1e-4f) {
+                AddTri(p0, t1, t0, fc);
+            }
+            if (cap0 && r0 > 1e-4f) AddTri(p0, b1, b0, ShadeColor(baseCol, -10));
+            if (cap1 && r1 > 1e-4f) AddTri(p1, t0, t1, ShadeColor(baseCol, 10));
+        }
+    }
+
+    void AddSphere(Vector3 center, float radius, int stacks, int slices, Color baseCol) {
+        for (int s = 0; s < stacks; ++s) {
+            const float phi0 = (static_cast<float>(s) / stacks) * PI;
+            const float phi1 = (static_cast<float>(s + 1) / stacks) * PI;
+            for (int k = 0; k < slices; ++k) {
+                const float th0 = (static_cast<float>(k) / slices) * 2.0f * PI;
+                const float th1 = (static_cast<float>(k + 1) / slices) * 2.0f * PI;
+                auto sph = [&](float phi, float th) {
+                    return Vector3{
+                        center.x + radius * std::sin(phi) * std::cos(th),
+                        center.y + radius * std::cos(phi),
+                        center.z + radius * std::sin(phi) * std::sin(th)
+                    };
+                };
+                const Vector3 a = sph(phi0, th0);
+                const Vector3 b = sph(phi1, th0);
+                const Vector3 c = sph(phi1, th1);
+                const Vector3 d = sph(phi0, th1);
+                const int jitter = static_cast<int>((FacetHash(s, k, 99) - 0.5f) * 22.0f);
+                const Color fc = ShadeColor(baseCol, jitter);
+                if (s > 0) AddTri(a, b, d, fc);
+                if (s < stacks - 1) AddTri(b, c, d, ShadeColor(fc, -4));
+            }
+        }
+    }
+
+    // Anello di ferro pendente nel piano XY (per le estremita' della traversa).
+    void AddTorusXY(Vector3 center, float majorR, float minorR, int majorSegs, int minorSegs, Color col) {
+        auto torusPt = [&](float u, float v) {
+            const float r = majorR + minorR * std::cos(v);
+            return Vector3{
+                center.x + r * std::cos(u),
+                center.y + r * std::sin(u),
+                center.z + minorR * std::sin(v)
+            };
+        };
+        for (int i = 0; i < majorSegs; ++i) {
+            const float u0 = (static_cast<float>(i) / majorSegs) * 2.0f * PI;
+            const float u1 = (static_cast<float>(i + 1) / majorSegs) * 2.0f * PI;
+            for (int j = 0; j < minorSegs; ++j) {
+                const float v0 = (static_cast<float>(j) / minorSegs) * 2.0f * PI;
+                const float v1 = (static_cast<float>(j + 1) / minorSegs) * 2.0f * PI;
+                const int jitter = static_cast<int>((FacetHash(i, j, 31) - 0.5f) * 14.0f);
+                AddQuad(torusPt(u0, v0), torusPt(u1, v0), torusPt(u1, v1), torusPt(u0, v1),
+                        ShadeColor(col, jitter));
+            }
+        }
+    }
+
+    // Triangolo 2D estruso su ENTRAMBE le facce (+Z e -Z) dello stendardo.
+    void AddEmblemTri(Vector2 a, Vector2 b, Vector2 c, float zInner, float zOuter, Color col,
+                      bool withRim = true) {
+        const Color frontC = col;
+        const Color sideC = ShadeColor(col, -20);
+        // Fronte (+Z)
+        AddTriFacing({ a.x, a.y, zOuter }, { b.x, b.y, zOuter }, { c.x, c.y, zOuter },
+                     { 0, 0, 1 }, frontC);
+        // Retro (-Z)
+        AddTriFacing({ a.x, a.y, -zOuter }, { b.x, b.y, -zOuter }, { c.x, c.y, -zOuter },
+                     { 0, 0, -1 }, frontC);
+        if (withRim && zOuter > zInner + 1e-4f) {
+            const Vector2 pts[3] = { a, b, c };
+            for (int i = 0; i < 3; ++i) {
+                const Vector2 p0 = pts[i], p1 = pts[(i + 1) % 3];
+                const Vector3 f0{ p0.x, p0.y, zOuter }, f1{ p1.x, p1.y, zOuter };
+                const Vector3 b0{ p0.x, p0.y, zInner }, b1{ p1.x, p1.y, zInner };
+                AddQuad(b0, b1, f1, f0, sideC);
+                const Vector3 rf0{ p0.x, p0.y, -zOuter }, rf1{ p1.x, p1.y, -zOuter };
+                const Vector3 rb0{ p0.x, p0.y, -zInner }, rb1{ p1.x, p1.y, -zInner };
+                AddQuad(rf0, rf1, rb1, rb0, sideC);
+            }
+        }
+    }
+
+    void AddEmblemQuad(Vector2 a, Vector2 b, Vector2 c, Vector2 d,
+                       float zInner, float zOuter, Color col, bool withRim = false) {
+        AddEmblemTri(a, b, c, zInner, zOuter, col, withRim);
+        AddEmblemTri(a, c, d, zInner, zOuter, col, withRim);
+    }
+
+    // Stella a 4 punte (diamante) su entrambe le facce.
+    void AddEmblemStar4(Vector2 center, float rOuter, float rInner,
+                        float zInner, float zOuter, Color col) {
+        Vector2 pts[8];
+        for (int i = 0; i < 8; ++i) {
+            const float ang = static_cast<float>(i) * PI * 0.25f;
+            const float r = (i % 2 == 0) ? rOuter : rInner;
+            pts[i] = { center.x + std::cos(ang) * r, center.y + std::sin(ang) * r };
+        }
+        for (int i = 0; i < 8; ++i) {
+            const int jitter = (i % 2 == 0) ? 10 : -8;
+            AddEmblemTri(center, pts[i], pts[(i + 1) % 8], zInner, zOuter,
+                         ShadeColor(col, jitter), false);
+        }
+    }
+
+    // Disco/corona low-poly su entrambe le facce.
+    void AddEmblemRing(Vector2 center, float rIn, float rOut, int segs,
+                       float zInner, float zOuter, Color col,
+                       float startAng = 0.0f, float endAng = 2.0f * PI) {
+        for (int i = 0; i < segs; ++i) {
+            const float a0 = startAng + (endAng - startAng) * (static_cast<float>(i) / segs);
+            const float a1 = startAng + (endAng - startAng) * (static_cast<float>(i + 1) / segs);
+            const Vector2 i0{ center.x + std::cos(a0) * rIn,  center.y + std::sin(a0) * rIn };
+            const Vector2 i1{ center.x + std::cos(a1) * rIn,  center.y + std::sin(a1) * rIn };
+            const Vector2 o0{ center.x + std::cos(a0) * rOut, center.y + std::sin(a0) * rOut };
+            const Vector2 o1{ center.x + std::cos(a1) * rOut, center.y + std::sin(a1) * rOut };
+            const int jitter = static_cast<int>((FacetHash(i, segs, 7) - 0.5f) * 16.0f);
+            AddEmblemQuad(i0, o0, o1, i1, zInner, zOuter, ShadeColor(col, jitter), false);
+        }
+    }
+
+    // Raggi solari a punta (usati da Alba Cremisi ed Eclisse Dorata).
+    void AddSunburst(Vector2 center, float rCore, float rTip, int rayCount,
+                     float zInner, float zOuter, Color colBase, Color colTip) {
+        const float step = (2.0f * PI) / rayCount;
+        for (int i = 0; i < rayCount; ++i) {
+            const float aMid = static_cast<float>(i) * step;
+            const float aL = aMid - step * 0.42f;
+            const float aR = aMid + step * 0.42f;
+            const Vector2 pL{ center.x + std::cos(aL) * rCore, center.y + std::sin(aL) * rCore };
+            const Vector2 pR{ center.x + std::cos(aR) * rCore, center.y + std::sin(aR) * rCore };
+            const Vector2 pT{ center.x + std::cos(aMid) * rTip, center.y + std::sin(aMid) * rTip };
+            const int j = (i % 2 == 0) ? 10 : -8;
+            AddEmblemTri(pL, pT, pR, zInner, zOuter, ShadeColor(colTip, j), true);
+            // Spicchio interno del disco
+            const Vector2 pNext{ center.x + std::cos(aMid + step * 0.58f) * rCore,
+                                 center.y + std::sin(aMid + step * 0.58f) * rCore };
+            AddEmblemTri(center, pL, pR, zInner, zOuter, ShadeColor(colBase, j - 4), false);
+            AddEmblemTri(center, pR, pNext, zInner, zOuter, ShadeColor(colBase, -j), false);
+        }
+    }
+
+    Model BuildModel() const {
+        Mesh mesh{};
+        const int vertexCount = static_cast<int>(verts.size() / 3);
+        mesh.vertexCount = vertexCount;
+        mesh.triangleCount = vertexCount / 3;
+
+        mesh.vertices = static_cast<float*>(MemAlloc(verts.size() * sizeof(float)));
+        mesh.normals = static_cast<float*>(MemAlloc(norms.size() * sizeof(float)));
+        mesh.texcoords = static_cast<float*>(MemAlloc(uvs.size() * sizeof(float)));
+        mesh.colors = static_cast<unsigned char*>(MemAlloc(cols.size() * sizeof(unsigned char)));
+
+        std::memcpy(mesh.vertices, verts.data(), verts.size() * sizeof(float));
+        std::memcpy(mesh.normals, norms.data(), norms.size() * sizeof(float));
+        std::memcpy(mesh.texcoords, uvs.data(), uvs.size() * sizeof(float));
+        std::memcpy(mesh.colors, cols.data(), cols.size() * sizeof(unsigned char));
+
+        UploadMesh(&mesh, false);
+        return LoadModelFromMesh(mesh);
+    }
+};
+
+Model BuildBannerFrameModel(int faction) {
+    BannerMeshBuilder b;
+    const Color wood{ 164, 102, 48, 255 };
+    const Color woodDark{ 126, 74, 34, 255 };
+    const Color iron{ 70, 56, 48, 255 };
+    const Color ironDark{ 50, 40, 34, 255 };
+
+    // Palo verticale in legno (8 facce, leggermente rastremato)
+    b.AddCylinder({ 0, 0.0f, 0 }, { 0, 3.00f, 0 }, 0.095f, 0.072f, 8, wood, true, true);
+    // Collarini vicino alla cima
+    b.AddCylinder({ 0, 2.86f, 0 }, { 0, 2.93f, 0 }, 0.095f, 0.095f, 8, woodDark, true, true);
+    b.AddCylinder({ 0, 2.98f, 0 }, { 0, 3.06f, 0 }, 0.112f, 0.105f, 8, woodDark, true, true);
+
+    // Puntale in cima: lancia per Alba Cremisi, sfera per le altre due
+    if (faction == 0) {
+        b.AddCylinder({ 0, 3.06f, 0 }, { 0, 3.16f, 0 }, 0.088f, 0.135f, 6, wood, true, true);
+        b.AddCylinder({ 0, 3.16f, 0 }, { 0, 3.54f, 0 }, 0.135f, 0.002f, 6, ShadeColor(wood, 12), true, false);
+    } else {
+        b.AddSphere({ 0, 3.21f, 0 }, 0.17f, 5, 8, ShadeColor(wood, 10));
+    }
+
+    // Traversa orizzontale in legno
+    b.AddCylinder({ -1.04f, kBannerCrossbarY, 0 }, { 1.04f, kBannerCrossbarY, 0 },
+                  0.068f, 0.068f, 8, wood, true, true);
+    // Estremita' rastremate della traversa
+    b.AddCylinder({ -1.04f, kBannerCrossbarY, 0 }, { -1.16f, kBannerCrossbarY, 0 },
+                  0.068f, 0.025f, 8, woodDark, false, true);
+    b.AddCylinder({ 1.04f, kBannerCrossbarY, 0 }, { 1.16f, kBannerCrossbarY, 0 },
+                  0.068f, 0.025f, 8, woodDark, false, true);
+
+    // Staffa centrale in ferro battuto + piastre frontale/posteriore
+    b.AddBox({ 0, kBannerCrossbarY, 0 }, { 0.22f, 0.24f, 0.21f }, iron);
+    b.AddBox({ 0, kBannerCrossbarY, 0 }, { 0.18f, 0.30f, 0.17f }, ironDark);
+    b.AddBox({ 0, kBannerCrossbarY, 0.115f }, { 0.11f, 0.11f, 0.03f }, ShadeColor(iron, 18));
+    b.AddBox({ 0, kBannerCrossbarY, -0.115f }, { 0.11f, 0.11f, 0.03f }, ShadeColor(iron, 18));
+
+    // Anelli metallici pendenti alle estremita' della traversa
+    for (float sx : { -1.0f, 1.0f }) {
+        const float rx = sx * 0.90f;
+        b.AddCylinder({ rx - 0.035f, kBannerCrossbarY, 0 }, { rx + 0.035f, kBannerCrossbarY, 0 },
+                      0.088f, 0.088f, 8, iron, true, true);
+        b.AddTorusXY({ rx, kBannerCrossbarY - 0.16f, 0 }, 0.085f, 0.022f, 8, 6, ironDark);
+    }
+
+    return b.BuildModel();
+}
+
+Model BuildBannerClothModel(int faction) {
+    BannerMeshBuilder b;
+    static const Color kBaseCloth[3] = {
+        { 176, 36, 34, 255 },   // Alba Cremisi: rosso intenso
+        { 20, 128, 130, 255 },  // Marea Lunare: turchese profondo
+        { 108, 52, 148, 255 }   // Eclisse Dorata: viola regale
+    };
+    const Color cloth = kBaseCloth[faction % 3];
+    const Color gold{ 228, 178, 58, 255 };
+    const Color goldLight{ 246, 206, 86, 255 };
+    const Color cream{ 244, 232, 194, 255 };
+    const Color seaLight{ 206, 238, 228, 255 };
+    const Color seaMid{ 156, 214, 206, 255 };
+    const Color seaDeep{ 102, 172, 168, 255 };
+    const Color eclipseDark{ 40, 24, 52, 255 };
+    const Color roosterComb{ 212, 54, 38, 255 };
+    const Color roosterWing{ 230, 172, 68, 255 };
+
+    // Passanti del telo avvolti attorno alla traversa e collegati davanti al palo.
+    for (float sx : { -1.0f, 1.0f }) {
+        const float lx = sx * 0.62f;
+        b.AddCylinder({ lx - 0.065f, 0.0f, 0.0f }, { lx + 0.065f, 0.0f, 0.0f },
+                      0.095f, 0.095f, 8, ShadeColor(cloth, -10), true, true);
+        // Linguetta che porta il telo in avanti (+Z) per non toccare il palo verticale.
+        b.AddBox({ lx, -0.075f, kBannerClothOffZ * 0.55f },
+                 { 0.13f, 0.12f, kBannerClothOffZ + 0.03f }, ShadeColor(cloth, -6));
+    }
+
+    // Offset locale in avanti (+Z) per drappo, bordo oro ed emblemi:
+    // costruisce tutto nel riferimento locale e poi sposta l'intero telo in +Z
+    // lasciando fermi i passanti attorno alla traversa.
+    const std::size_t clothVertStart = b.verts.size();
+
+    // Drappo low-poly a coda di rondine con micro-rilievo sfaccettato
+    const int nx = 4;
+    const int ny = 5;
+    auto clothZ = [&](int ix, int iy) -> float {
+        const float h = FacetHash(ix, iy, faction + 13) - 0.5f;
+        const float droop = (static_cast<float>(iy) / ny) * 0.025f;
+        return h * 0.055f + (ix == 0 || ix == nx ? 0.0f : droop);
+    };
+    auto clothY = [&](int ix, int iy) -> float {
+        const float u = std::fabs((static_cast<float>(ix) / nx) * 2.0f - 1.0f); // 0 centro, 1 lati
+        const float bot = kBannerNotchY + (kBannerClothBotY - kBannerNotchY) * u;
+        const float t = static_cast<float>(iy) / ny;
+        return kBannerClothTopY + (bot - kBannerClothTopY) * t;
+    };
+    auto clothX = [&](int ix) -> float {
+        const float s = (static_cast<float>(ix) / nx) * 2.0f - 1.0f;
+        return s * kBannerHalfW;
+    };
+
+    for (int iy = 0; iy < ny; ++iy) {
+        for (int ix = 0; ix < nx; ++ix) {
+            const float x0 = clothX(ix),     x1 = clothX(ix + 1);
+            const float y00 = clothY(ix, iy),   y10 = clothY(ix + 1, iy);
+            const float y01 = clothY(ix, iy + 1), y11 = clothY(ix + 1, iy + 1);
+            const float z00 = clothZ(ix, iy),   z10 = clothZ(ix + 1, iy);
+            const float z01 = clothZ(ix, iy + 1), z11 = clothZ(ix + 1, iy + 1);
+
+            const int jA = static_cast<int>((FacetHash(ix, iy, faction + 1) - 0.5f) * 28.0f);
+            const int jB = static_cast<int>((FacetHash(ix, iy, faction + 7) - 0.5f) * 28.0f);
+            const Color cA = ShadeColor(cloth, jA);
+            const Color cB = ShadeColor(cloth, jB);
+
+            // Fronte (+Z)
+            const Vector3 f00{ x0, y00,  kBannerHalfThick + z00 };
+            const Vector3 f10{ x1, y10,  kBannerHalfThick + z10 };
+            const Vector3 f11{ x1, y11,  kBannerHalfThick + z11 };
+            const Vector3 f01{ x0, y01,  kBannerHalfThick + z01 };
+            // Retro (-Z)
+            const Vector3 b00{ x0, y00, -kBannerHalfThick + z00 };
+            const Vector3 b10{ x1, y10, -kBannerHalfThick + z10 };
+            const Vector3 b11{ x1, y11, -kBannerHalfThick + z11 };
+            const Vector3 b01{ x0, y01, -kBannerHalfThick + z01 };
+
+            if ((ix + iy) % 2 == 0) {
+                b.AddTriFacing(f00, f10, f11, { 0, 0, 1 }, cA);
+                b.AddTriFacing(f00, f11, f01, { 0, 0, 1 }, cB);
+                b.AddTriFacing(b00, b10, b11, { 0, 0, -1 }, cA);
+                b.AddTriFacing(b00, b11, b01, { 0, 0, -1 }, cB);
+            } else {
+                b.AddTriFacing(f00, f10, f01, { 0, 0, 1 }, cA);
+                b.AddTriFacing(f10, f11, f01, { 0, 0, 1 }, cB);
+                b.AddTriFacing(b00, b10, b01, { 0, 0, -1 }, cA);
+                b.AddTriFacing(b10, b11, b01, { 0, 0, -1 }, cB);
+            }
+
+            // Bordi laterali e superiore chiusi
+            if (ix == 0) b.AddQuad(b00, f00, f01, b01, ShadeColor(cloth, -18));
+            if (ix == nx - 1) b.AddQuad(f10, b10, b11, f11, ShadeColor(cloth, -18));
+            if (iy == 0) b.AddQuad(b00, b10, f10, f00, ShadeColor(cloth, -14));
+        }
+    }
+
+    // Bordo dorato lungo il taglio a V della coda di rondine (fronte, retro e spessore)
+    const float trimH = 0.115f;
+    const float zT = kBannerHalfThick + 0.032f;
+    const Vector2 vLOut{ -kBannerHalfW - 0.005f, kBannerClothBotY - 0.01f };
+    const Vector2 vCOut{ 0.0f, kBannerNotchY - 0.005f };
+    const Vector2 vROut{  kBannerHalfW + 0.005f, kBannerClothBotY - 0.01f };
+    const Vector2 vLIn{ -kBannerHalfW - 0.005f, kBannerClothBotY + trimH };
+    const Vector2 vCIn{ 0.0f, kBannerNotchY + trimH };
+    const Vector2 vRIn{  kBannerHalfW + 0.005f, kBannerClothBotY + trimH };
+    b.AddEmblemQuad(vLOut, vCOut, vCIn, vLIn, kBannerHalfThick, zT, gold, true);
+    b.AddEmblemQuad(vCOut, vROut, vRIn, vCIn, kBannerHalfThick, zT, ShadeColor(gold, -8), true);
+
+    // --- Emblema tridimensionale della fazione (su entrambi i lati) ---
+    const float zE0 = kBannerHalfThick + 0.026f;
+    const float zE1 = kBannerHalfThick + 0.068f;
+    const float zE2 = kBannerHalfThick + 0.105f;
+
+    if (faction == 0) {
+        // ALBA CREMISI: sole radiante dorato + gallo bianco/oro rivolto a destra
+        const Vector2 sunC{ 0.0f, -0.78f };
+        b.AddSunburst(sunC, 0.28f, 0.56f, 12, zE0, zE1, gold, goldLight);
+
+        // Corpo del gallo
+        b.AddEmblemTri({ -0.10f, -0.96f }, { 0.14f, -0.94f }, { 0.08f, -1.16f }, zE1, zE2, cream, true);
+        b.AddEmblemTri({ -0.10f, -0.96f }, { 0.08f, -1.16f }, { -0.12f, -1.14f }, zE1, zE2, ShadeColor(cream, -10), true);
+        // Ala dorata in rilievo
+        b.AddEmblemTri({ -0.09f, -0.98f }, { 0.07f, -1.00f }, { -0.04f, -1.13f }, zE1, zE2 + 0.02f, roosterWing, true);
+        // Petto e collo arcuato verso l'alto-destra
+        b.AddEmblemTri({ 0.08f, -0.96f }, { 0.19f, -0.95f }, { 0.16f, -0.78f }, zE1, zE2, cream, true);
+        b.AddEmblemTri({ 0.04f, -0.96f }, { 0.08f, -0.96f }, { 0.16f, -0.78f }, zE1, zE2, ShadeColor(cream, -8), true);
+        // Testa
+        b.AddEmblemTri({ 0.09f, -0.77f }, { 0.21f, -0.76f }, { 0.16f, -0.68f }, zE1, zE2, cream, true);
+        // Becco dorato a destra
+        b.AddEmblemTri({ 0.20f, -0.73f }, { 0.28f, -0.75f }, { 0.20f, -0.79f }, zE1, zE2, goldLight, false);
+        // Cresta rossa a tre punte
+        b.AddEmblemTri({ 0.09f, -0.72f }, { 0.12f, -0.64f }, { 0.15f, -0.70f }, zE1, zE2, roosterComb, false);
+        b.AddEmblemTri({ 0.14f, -0.71f }, { 0.17f, -0.63f }, { 0.20f, -0.71f }, zE1, zE2, roosterComb, false);
+        // Bargiglio rosso
+        b.AddEmblemTri({ 0.19f, -0.78f }, { 0.23f, -0.82f }, { 0.18f, -0.83f }, zE1, zE2, roosterComb, false);
+
+        // Coda a 4 piume arcuate verso sinistra
+        struct Feather { Vector2 a, b, c; Color col; };
+        const Feather tail[4] = {
+            { { -0.10f, -0.96f }, { -0.28f, -0.79f }, { -0.20f, -0.93f }, cream },
+            { { -0.12f, -0.99f }, { -0.38f, -0.86f }, { -0.26f, -0.98f }, ShadeColor(cream, -12) },
+            { { -0.12f, -1.03f }, { -0.42f, -0.98f }, { -0.28f, -1.06f }, roosterWing },
+            { { -0.11f, -1.07f }, { -0.34f, -1.16f }, { -0.20f, -1.13f }, ShadeColor(cream, -8) },
+        };
+        for (const Feather& f : tail)
+            b.AddEmblemTri(f.a, f.b, f.c, zE1, zE2, f.col, true);
+
+        // Punte lunghe che ricadono dalla coda
+        b.AddEmblemTri({ -0.38f, -0.86f }, { -0.45f, -1.06f }, { -0.32f, -0.95f }, zE1, zE2, ShadeColor(cream, -10), false);
+        b.AddEmblemTri({ -0.42f, -0.98f }, { -0.44f, -1.19f }, { -0.32f, -1.06f }, zE1, zE2, ShadeColor(roosterWing, -8), false);
+
+        // Zampe dorate
+        b.AddEmblemQuad({ -0.04f, -1.14f }, { -0.01f, -1.14f }, { -0.02f, -1.29f }, { -0.05f, -1.29f }, zE1, zE2, gold, false);
+        b.AddEmblemQuad({  0.04f, -1.14f }, {  0.07f, -1.14f }, {  0.06f, -1.29f }, {  0.03f, -1.29f }, zE1, zE2, gold, false);
+        b.AddEmblemTri({ -0.06f, -1.29f }, { 0.01f, -1.29f }, { 0.03f, -1.32f }, zE1, zE2, goldLight, false);
+        b.AddEmblemTri({  0.02f, -1.29f }, { 0.09f, -1.29f }, { 0.11f, -1.32f }, zE1, zE2, goldLight, false);
+    } else if (faction == 1) {
+        // MAREA LUNARE: falce di luna crema, stella a 4 punte e tre onde marine
+        const Vector2 moonC{ -0.02f, -0.58f };
+        const Vector2 cutC{ 0.09f, -0.52f };
+        const int segs = 12;
+        for (int i = 0; i < segs; ++i) {
+            const float a0 = 0.72f * PI + (1.42f * PI) * (static_cast<float>(i) / segs);
+            const float a1 = 0.72f * PI + (1.42f * PI) * (static_cast<float>(i + 1) / segs);
+            const Vector2 o0{ moonC.x + std::cos(a0) * 0.25f, moonC.y + std::sin(a0) * 0.25f };
+            const Vector2 o1{ moonC.x + std::cos(a1) * 0.25f, moonC.y + std::sin(a1) * 0.25f };
+            const float t0 = static_cast<float>(i) / segs;
+            const float t1 = static_cast<float>(i + 1) / segs;
+            const float ir0 = 0.185f + 0.065f * std::pow(std::fabs(t0 - 0.5f) * 2.0f, 1.8f);
+            const float ir1 = 0.185f + 0.065f * std::pow(std::fabs(t1 - 0.5f) * 2.0f, 1.8f);
+            const Vector2 i0{ cutC.x + std::cos(a0) * ir0, cutC.y + std::sin(a0) * ir0 };
+            const Vector2 i1{ cutC.x + std::cos(a1) * ir1, cutC.y + std::sin(a1) * ir1 };
+            b.AddEmblemQuad(i0, o0, o1, i1, zE0, zE2, ShadeColor(cream, (i % 2) ? -8 : 6), true);
+        }
+
+        // Stella principale dentro la falce + due stelline
+        b.AddEmblemStar4({ 0.17f, -0.55f }, 0.095f, 0.032f, zE0, zE2, cream);
+        b.AddEmblemStar4({ -0.25f, -0.52f }, 0.038f, 0.014f, zE0, zE1, seaLight);
+        b.AddEmblemStar4({ 0.05f, -0.34f }, 0.034f, 0.012f, zE0, zE1, seaLight);
+
+        // Tre onde stilizzate low-poly con creste verso destra
+        auto addWave = [&](float baseY, float span, float height, Color topC, Color botC) {
+            const int ws = 5;
+            for (int i = 0; i < ws; ++i) {
+                const float u0 = static_cast<float>(i) / ws;
+                const float u1 = static_cast<float>(i + 1) / ws;
+                const float x0 = -span + u0 * span * 2.0f;
+                const float x1 = -span + u1 * span * 2.0f;
+                const float arch0 = std::sin(u0 * PI) * height;
+                const float arch1 = std::sin(u1 * PI) * height;
+                const float w0 = 0.09f * std::sin(u0 * PI) + 0.025f;
+                const float w1 = 0.09f * std::sin(u1 * PI) + 0.025f;
+                const float yT0 = baseY + arch0 + w0;
+                const float yT1 = baseY + arch1 + w1;
+                const float yM0 = baseY + arch0;
+                const float yM1 = baseY + arch1;
+                const float yB0 = baseY + arch0 - w0 * 0.9f;
+                const float yB1 = baseY + arch1 - w1 * 0.9f;
+                b.AddEmblemQuad({ x0, yM0 }, { x1, yM1 }, { x1, yT1 }, { x0, yT0 },
+                                zE0, zE2, ShadeColor(topC, (i % 2) ? 6 : -6), true);
+                b.AddEmblemQuad({ x0, yB0 }, { x1, yB1 }, { x1, yM1 }, { x0, yM0 },
+                                zE0, zE1, ShadeColor(botC, (i % 2) ? -6 : 6), true);
+            }
+        };
+        addWave(-0.98f, 0.44f, 0.14f, seaLight, seaMid);
+        addWave(-1.16f, 0.48f, 0.12f, seaMid, seaDeep);
+        addWave(-1.35f, 0.36f, 0.10f, seaLight, seaDeep);
+    } else {
+        // ECLISSE DORATA: corona di raggi dorati, disco d'eclissi scuro e stelle a diamante
+        const Vector2 ecC{ 0.0f, -0.82f };
+        b.AddSunburst(ecC, 0.27f, 0.50f, 12, zE0, zE1, gold, goldLight);
+        // Alone sottile esterno dorato
+        b.AddEmblemRing(ecC, 0.41f, 0.435f, 16, zE0, zE1, gold, 0.25f, 1.85f * PI);
+        // Anello d'oro che incornicia il disco nero
+        b.AddEmblemRing(ecC, 0.24f, 0.285f, 16, zE1, zE2, goldLight);
+        // Nucleo scuro dell'eclissi
+        for (int i = 0; i < 12; ++i) {
+            const float a0 = (static_cast<float>(i) / 12) * 2.0f * PI;
+            const float a1 = (static_cast<float>(i + 1) / 12) * 2.0f * PI;
+            b.AddEmblemTri(ecC,
+                           { ecC.x + std::cos(a0) * 0.245f, ecC.y + std::sin(a0) * 0.245f },
+                           { ecC.x + std::cos(a1) * 0.245f, ecC.y + std::sin(a1) * 0.245f },
+                           zE1, zE2 + 0.01f, ShadeColor(eclipseDark, (i % 2) ? 10 : -4), false);
+        }
+        // Stelle dorate a 4 punte sparse attorno all'eclissi
+        b.AddEmblemStar4({ -0.38f, -0.44f }, 0.070f, 0.024f, zE0, zE2, goldLight);
+        b.AddEmblemStar4({  0.40f, -0.46f }, 0.075f, 0.026f, zE0, zE2, goldLight);
+        b.AddEmblemStar4({ -0.35f, -1.30f }, 0.068f, 0.024f, zE0, zE2, goldLight);
+        b.AddEmblemStar4({  0.37f, -1.28f }, 0.065f, 0.022f, zE0, zE2, goldLight);
+        b.AddEmblemStar4({ -0.20f, -0.30f }, 0.036f, 0.013f, zE0, zE1, gold);
+        b.AddEmblemStar4({  0.22f, -0.26f }, 0.030f, 0.011f, zE0, zE1, gold);
+    }
+
+    // Sposta drappo, bordo dorato ed emblemi davanti al palo verticale (+Z):
+    // il telo non compenetra mai il legno del supporto.
+    for (std::size_t i = clothVertStart + 2; i < b.verts.size(); i += 3) {
+        b.verts[i] += kBannerClothOffZ;
+    }
+
+    return b.BuildModel();
+}
+
+struct FactionBannerPair {
+    Model frame{};
+    Model cloth{};
+    bool loaded = false;
+};
+
+std::array<FactionBannerPair, 3> g_factionBanners{};
+
+void EnsureFactionBanners() {
+    for (int f = 0; f < 3; ++f) {
+        if (!g_factionBanners[f].loaded) {
+            g_factionBanners[f].frame = BuildBannerFrameModel(f);
+            g_factionBanners[f].cloth = BuildBannerClothModel(f);
+            g_factionBanners[f].loaded = true;
+        }
+    }
+}
+
+void DrawFactionBanner(Vector3 position, float yawDegrees, int faction,
+                       float scale, float time, float phaseSeed) {
+    EnsureFactionBanners();
+    const int idx = ((faction % 3) + 3) % 3;
+    FactionBannerPair& pair = g_factionBanners[idx];
+    if (g_hasCubeShader) {
+        pair.frame.materials[0].shader = g_cubeShader;
+        pair.cloth.materials[0].shader = g_cubeShader;
+    }
+
+    // Oscillazione solo in avanti (swayX <= 0 => -Y ruota verso +Z), cosi' il
+    // drappo si allontana sempre dal palo verticale senza mai compenetrarlo.
+    const float swayX = -(3.2f + std::sin(time * 2.1f + phaseSeed) * 2.2f +
+                          std::sin(time * 3.9f + phaseSeed * 1.7f) * 0.8f);
+    const float swayZ = std::cos(time * 1.5f + phaseSeed * 0.8f) * 0.8f;
+
+    rlPushMatrix();
+    rlTranslatef(position.x, position.y, position.z);
+    rlRotatef(yawDegrees, 0.0f, 1.0f, 0.0f);
+    rlScalef(scale, scale, scale);
+    DrawModelEx(pair.frame, { 0, 0, 0 }, { 0, 1, 0 }, 0.0f, { 1, 1, 1 }, WHITE);
+    rlTranslatef(0.0f, kBannerCrossbarY, 0.0f);
+    rlRotatef(swayX, 1.0f, 0.0f, 0.0f);
+    rlRotatef(swayZ, 0.0f, 0.0f, 1.0f);
+    DrawModelEx(pair.cloth, { 0, 0, 0 }, { 0, 1, 0 }, 0.0f, { 1, 1, 1 }, WHITE);
+    rlPopMatrix();
+}
+
+} // namespace (banner helpers)
+
  
 
 
@@ -420,6 +1030,13 @@ void Village::UnloadResources() {
         UnloadModel(g_litCubeModel);
         g_litCubeModel = Model{};
         g_hasLitCubeModel = false;
+    }
+    for (auto& pair : g_factionBanners) {
+        if (pair.loaded) {
+            UnloadModel(pair.frame);
+            UnloadModel(pair.cloth);
+            pair = FactionBannerPair{};
+        }
     }
 }
 
@@ -982,9 +1599,7 @@ std::string Village::BuildingKind(int buildingIndex) const {if(buildingIndex<0||
 
 void Village::Render(const World& world, Vector3 playerPosition) const {
     const float time = static_cast<float>(GetTime());
-    // Colori fazione: Alba Cremisi, Marea Lunare, Eclisse Dorata.
-    static const Color kFaction[3] = {
-        { 165, 44, 38, 255 }, { 44, 74, 130, 255 }, { 196, 148, 42, 255 } };
+    // Colori tetti per fazione: Alba Cremisi, Marea Lunare, Eclisse Dorata.
     static const Color kRoof[3] = {
         { 138, 72, 48, 255 }, { 74, 82, 96, 255 }, { 150, 118, 66, 255 } };
     const Color stone{ 124, 114, 100, 255 };
@@ -1024,21 +1639,13 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
                     { w, h, d }, c);
         rlPopMatrix();
     };
-    // Bandiera fazione animata: asta + telo a segmenti che ondeggia.
+    // Stendardo fazione low-poly su asta con traversa, drappo a coda di rondine ed emblema 3D.
     auto banner = [&](Vector3 origin, float yawDeg, float lx, float ly, float lz,
-                      int faction, float scale) {
-        localBox(origin, yawDeg, lx, ly, lz, 0.09f * scale, 2.6f * scale,
-                 0.09f * scale, timberDark);
-        for (int i = 0; i < 4; ++i) {
-            const float wave = std::sin(time * 3.2f + i * 0.9f +
-                                        origin.x * 0.37f + origin.z * 0.53f);
-            localBox(origin, yawDeg,
-                     lx + (0.28f + i * 0.34f) * scale,
-                     ly + (0.95f - i * 0.07f) * scale + wave * 0.05f * scale,
-                     lz + wave * 0.10f * scale,
-                     0.36f * scale, (1.05f - i * 0.13f) * scale, 0.05f,
-                     kFaction[faction % 3]);
-        }
+                      int faction, float scale, float extraYawDeg = 0.0f) {
+        const Vector2 off = RotateLocal(lx, lz, yawDeg);
+        const float phase = origin.x * 0.37f + origin.z * 0.53f + lx * 0.71f + lz * 0.29f;
+        DrawFactionBanner({ origin.x + off.x, origin.y + ly, origin.z + off.y },
+                          yawDeg + extraYawDeg, faction, scale, time, phase);
     };
 
     // Strade e piazza del piano: cobble a caselle larghe 3 con bordi
@@ -1189,11 +1796,11 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
             window_(0.0f, roofBase + 2.6f, -hd + 0.28f, false);
         }
         if (b.kind == "inn" || b.kind == "hall")
-            banner(origin, yaw, hw + 0.5f, 2.6f, hd + 0.4f, faction, 0.9f);
+            banner(origin, yaw, hw + 0.75f, 0.0f, hd + 0.65f, faction, 0.95f);
     }
 
     // Mura perimetrali con porta a sud, torri d'angolo merlate e
-    // bandiere di fazione animate.
+    // stendardi di fazione.
     for (const VillagePlan& plan : m_plans) {
         const float cx = plan.center.x, cz = plan.center.z;
         const float dx = cx - playerPosition.x, dz = cz - playerPosition.z;
@@ -1218,7 +1825,7 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
         wallRun(half, 0, 1.0f, half * 2);                     // est
         wallRun(-(half + 4.5f) * 0.5f - 2.25f + 2.25f, half, half - 4.5f, 1.0f);
         wallRun((half + 4.5f) * 0.5f + 2.25f - 2.25f, half, half - 4.5f, 1.0f);
-        // Torri d'angolo con merli e bandiera.
+        // Torri d'angolo con merli e stendardo.
         for (int sx = -1; sx <= 1; sx += 2)
             for (int sz = -1; sz <= 1; sz += 2) {
                 localBox(origin, yaw, sx * half, 2.6f, sz * half,
@@ -1234,13 +1841,14 @@ void Village::Render(const World& world, Vector3 playerPosition) const {
                     }
                 localBox(origin, yaw, sx * half, 3.6f, sz * (half + 1.72f),
                          0.45f, 1.1f, 0.1f, Color{ 38, 30, 24, 255 });
-                banner(origin, yaw, sx * half, 7.0f, sz * half, plan.faction, 1.15f);
+                banner(origin, yaw, sx * half, 5.45f, sz * half, plan.faction, 1.15f,
+                       sz > 0 ? 0.0f : 180.0f);
             }
-        // Porta sud: due pilastri, arco e bandiere.
+        // Porta sud: due pilastri, arco e stendardi di fazione.
         for (int sx = -1; sx <= 1; sx += 2) {
             localBox(origin, yaw, sx * 4.5f, 2.5f, half, 1.6f, 5.0f, 1.8f, stone);
             localBox(origin, yaw, sx * 4.5f, 5.15f, half, 2.0f, 0.35f, 2.2f, stoneDark);
-            banner(origin, yaw, sx * 4.5f, 6.4f, half, plan.faction, 1.0f);
+            banner(origin, yaw, sx * 4.5f, 5.25f, half, plan.faction, 1.05f);
         }
         localBox(origin, yaw, 0, 5.0f, half, 10.6f, 0.9f, 1.6f, stoneDark);
         localBox(origin, yaw, 0, 4.35f, half, 7.6f, 0.5f, 1.2f, timber);

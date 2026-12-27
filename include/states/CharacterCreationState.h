@@ -23,6 +23,7 @@ public:
         int page = 1; // se torniamo dai dadi, torniamo alla pagina 1 (statistiche)
         int row = 0;
         std::string seedText; // il seed scritto dal giocatore, sopravvive ai dadi
+        int faction = 0;      // reame/fazione scelta (0=Alba Cremisi, 1=Marea Lunare, 2=Eclisse Dorata)
     };
 
     explicit CharacterCreationState(Game* game);
@@ -42,9 +43,10 @@ private:
     static constexpr int kRowAppHairStyle = 2;
     static constexpr int kRowAppSkinColor = 3;
     static constexpr int kRowAppHairColor = 4;
-    static constexpr int kRowAppSeed = 5;
-    static constexpr int kRowAppNext = 6;
-    static constexpr int kRowAppCount = 7;
+    static constexpr int kRowAppFaction = 5;
+    static constexpr int kRowAppSeed = 6;
+    static constexpr int kRowAppNext = 7;
+    static constexpr int kRowAppCount = 8;
 
     // Pagina 1: Statistiche & Classe
     static constexpr int kPageAbilities = 1;
@@ -73,6 +75,7 @@ private:
     void CycleHairStyle(int dir);
     void CycleSkinColor(int dir);
     void CycleHairColor(int dir);
+    void CycleFaction(int dir);
 
     void UpdatePreviewVisuals();
     void RenderPreview3D(const Rectangle& viewport);
@@ -85,6 +88,8 @@ private:
     // Aspetto
     core::CharacterAppearance m_appearance;
     bool m_editingName = false;
+    bool m_editingColor = false;
+    int m_faction = 0;
     std::string m_seedText; // precompilato casuale, modificabile (numero o parola)
     bool m_editingSeed = false;
 

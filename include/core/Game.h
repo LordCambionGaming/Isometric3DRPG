@@ -45,7 +45,8 @@ public:
     bool Initialize();
     void ResetGameSession();
     void CreateGameSession();
-    void StartNewGameLoading(const core::Character& character, const std::string& seedText);
+    void StartNewGameLoading(const core::Character& character, const std::string& seedText,
+                             int chosenFaction = -1);
     void SetupPlayerVisuals();
     void AdvanceSessionLoading(float deltaTime);
     void AdvanceSessionLoadingStep(float deltaTime);
@@ -182,6 +183,7 @@ private:
     float m_sessionLoadTimer = 0.0f;
     std::string m_loadingMessage = "Preparazione del mondo";
     core::Character m_pendingCharacter;
+    int m_pendingFaction = -1;
     // Seed della sessione: si decide PRIMA di CreateGameSession() e da li'
     // in poi comanda tutta la generazione (spawn, terreno, villaggi, strade).
     std::string m_worldSeedText = std::to_string(worldseed::kLegacySeed);

@@ -143,13 +143,22 @@ void DrawRowHighlight(const Rectangle& r) {
 // Sta nello spazio libero sotto il bottone Avanti, senza spostare le righe.
 struct PaletteGridLayout { float x; float y; float cellW; float cellH; float gap; int cols; };
 PaletteGridLayout PaletteGrid(float panelX, float panelY) {
-    return { panelX + 32.0f, panelY + 466.0f, 34.0f, 26.0f, 4.0f, 10 };
+    return { panelX + 32.0f, panelY + 462.0f, 34.0f, 26.0f, 4.0f, 10 };
 }
 void DrawPaletteGrid(const Font& font, const PaletteColorDef* palette, int count, int selected,
-                     float panelX, float panelY) {
+                     float panelX, float panelY, bool editing) {
     const PaletteGridLayout g = PaletteGrid(panelX, panelY);
-    DrawLabel(font, TextFormat("%d / %d  (frecce o click)", selected + 1, count),
-              g.x, g.y - 24.0f, 16.0f, Fade(kBone, 0.75f));
+    const char* hint = editing
+        ? lang::Get("character.color_editing_hint").c_str()
+        : lang::Get("character.color_enter_hint").c_str();
+    DrawLabel(font, TextFormat("%d / %d  %s", selected + 1, count, hint),
+              g.x, g.y - 24.0f, 16.0f, editing ? kGoldBright : Fade(kBone, 0.75f));
+    if (editing) {
+        const int rows = (count + g.cols - 1) / g.cols;
+        const float gw = g.cols * (g.cellW + g.gap) - g.gap + 8.0f;
+        const float gh = rows * (g.cellH + g.gap) - g.gap + 8.0f;
+        DrawRectangleLinesEx({ g.x - 4.0f, g.y - 4.0f, gw, gh }, 2.0f, kGoldBright);
+    }
     for (int i = 0; i < count; ++i) {
         const float x = g.x + (i % g.cols) * (g.cellW + g.gap);
         const float y = g.y + (i / g.cols) * (g.cellH + g.gap);
@@ -158,6 +167,12 @@ void DrawPaletteGrid(const Font& font, const PaletteColorDef* palette, int count
                              i == selected ? kGoldBright : Fade(kBone, 0.35f));
     }
 }
+
+const Color kFactionSwatch[3] = {
+    { 176, 36, 34, 255 },   // Alba Cremisi
+    { 20, 128, 130, 255 },  // Marea Lunare
+    { 108, 52, 148, 255 }   // Eclisse Dorata
+};
 
 std::string MethodName(CharacterCreationState::Method method) {
     return lang::Get(method == CharacterCreationState::Method::Roll
@@ -184,6 +199,7 @@ CharacterCreationState::CharacterCreationState(Game* game, const Progress& progr
     , m_pool(progress.pool)
     , m_rolled(progress.rolled)
     , m_assigned(progress.assigned)
+    , m_faction(progress.faction)
     , m_seedText(progress.seedText)
     , m_restored(true)
 {
@@ -201,6 +217,7 @@ CharacterCreationState::Progress CharacterCreationState::Snapshot() const {
     p.rolled = m_rolled;
     p.assigned = m_assigned;
     p.seedText = m_seedText;
+    p.faction = m_faction;
     return p;
 }
 
@@ -234,6 +251,8 @@ void CharacterCreationState::Enter() {
     m_appearance.hairColorIndex = 0;
     m_seedText = worldseed::RandomText(); // un mondo nuovo ogni volta, se non lo tocchi
     m_editingSeed = false;
+    m_editingColor = false;
+    m_faction = 0;
 
     m_method = Method::Roll;
     m_class = core::CharacterClass::Warrior;
@@ -524,6 +543,10 @@ void CharacterCreationState::CycleHairColor(int dir) {
     UpdatePreviewVisuals();
 }
 
+void CharacterCreationState::CycleFaction(int dir) {
+    m_faction = (m_faction + dir + 3) % 3;
+}
+
 void CharacterCreationState::CycleClass(int dir) {
     const int n = core::kCharacterClassCount;
     m_class = static_cast<core::CharacterClass>((static_cast<int>(m_class) + dir + n) % n);
@@ -592,6 +615,64 @@ void CharacterCreationState::HandleInput() {
         return;
     }
 
+    // Modalita' scelta colore: solo dopo aver premuto INVIO sulla riga colore.
+    if (m_editingColor) {
+        if (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm) ||
+            core::KeyBindings::Pressed(core::KeyBindings::Action::Back)) {
+            m_editingColor = false;
+            return;
+        }
+        const PaletteGridLayout g = PaletteGrid(0.0f, 0.0f);
+        const bool isSkin = (m_row == kRowAppSkinColor);
+        const int count = isSkin ? kSkinPaletteCount : kHairPaletteCount;
+        int cur = isSkin ? std::clamp(m_appearance.skinColorIndex, 0, count - 1)
+                         : std::clamp(m_appearance.hairColorIndex, 0, count - 1);
+        const int dirX = (core::KeyBindings::Pressed(core::KeyBindings::Action::Right) ? 1 : 0) -
+                         (core::KeyBindings::Pressed(core::KeyBindings::Action::Left) ? 1 : 0);
+        const int dirY = (core::KeyBindings::Pressed(core::KeyBindings::Action::Down) ? 1 : 0) -
+                         (core::KeyBindings::Pressed(core::KeyBindings::Action::Up) ? 1 : 0);
+        const int jump = (IsKeyPressed(KEY_PAGE_DOWN) ? g.cols : 0) -
+                         (IsKeyPressed(KEY_PAGE_UP) ? g.cols : 0);
+        int next = cur;
+        if (dirX != 0) next = (next + dirX + count) % count;
+        if (dirY != 0) {
+            const int candidate = next + dirY * g.cols;
+            if (candidate >= 0 && candidate < count) next = candidate;
+        }
+        if (jump != 0) next = (next + jump + count) % count;
+        if (next != cur) {
+            if (isSkin) m_appearance.skinColorIndex = next;
+            else m_appearance.hairColorIndex = next;
+            UpdatePreviewVisuals();
+        }
+        // Consenti comunque click diretto sullo swatch anche mentre si e' in modifica colore.
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            const float sw = static_cast<float>(GetScreenWidth());
+            const float sh = static_cast<float>(GetScreenHeight());
+            const float panelH = std::clamp(sh * 0.90f, 600.0f, 760.0f);
+            const float panelY = (sh - panelH) / 2.0f;
+            const bool splitView = (sw >= 1050.0f);
+            const float panelW = splitView ? std::clamp(sw * 0.52f, 520.0f, 680.0f)
+                                           : std::clamp(sw * 0.58f, 580.0f, 760.0f);
+            const float panelX = splitView ? 44.0f : (sw - panelW) / 2.0f;
+            const PaletteGridLayout gl = PaletteGrid(panelX, panelY);
+            const Vector2 mouse = GetMousePosition();
+            const int col = static_cast<int>((mouse.x - gl.x) / (gl.cellW + gl.gap));
+            const int row = static_cast<int>((mouse.y - gl.y) / (gl.cellH + gl.gap));
+            if (col >= 0 && col < gl.cols && row >= 0) {
+                const int idx = row * gl.cols + col;
+                const float cellX = gl.x + col * (gl.cellW + gl.gap);
+                const float cellY = gl.y + row * (gl.cellH + gl.gap);
+                if (idx < count && mouse.x <= cellX + gl.cellW && mouse.y <= cellY + gl.cellH) {
+                    if (isSkin) m_appearance.skinColorIndex = idx;
+                    else m_appearance.hairColorIndex = idx;
+                    UpdatePreviewVisuals();
+                }
+            }
+        }
+        return;
+    }
+
     if (core::KeyBindings::Pressed(core::KeyBindings::Action::Back)) {
         if (m_page == kPageAbilities) {
             m_page = kPageAppearance;
@@ -603,37 +684,10 @@ void CharacterCreationState::HandleInput() {
         return;
     }
 
-    const bool onColorRow = (m_page == kPageAppearance) &&
-                            (m_row == kRowAppSkinColor || m_row == kRowAppHairColor);
     const bool downPressed = core::KeyBindings::Pressed(core::KeyBindings::Action::Down);
     const bool upPressed = core::KeyBindings::Pressed(core::KeyBindings::Action::Up);
-
-    if (onColorRow && (downPressed || upPressed)) {
-        const PaletteGridLayout g = PaletteGrid(0.0f, 0.0f);
-        const int count = (m_row == kRowAppSkinColor) ? kSkinPaletteCount : kHairPaletteCount;
-        const int cur = (m_row == kRowAppSkinColor)
-            ? std::clamp(m_appearance.skinColorIndex, 0, count - 1)
-            : std::clamp(m_appearance.hairColorIndex, 0, count - 1);
-        const int delta = (downPressed ? 1 : 0) - (upPressed ? 1 : 0);
-        if (delta > 0) {
-            if (cur + g.cols < count) {
-                if (m_row == kRowAppSkinColor) CycleSkinColor(g.cols);
-                else CycleHairColor(g.cols);
-            } else {
-                m_row = NextRow(+1);
-            }
-        } else if (delta < 0) {
-            if (cur - g.cols >= 0) {
-                if (m_row == kRowAppSkinColor) CycleSkinColor(-g.cols);
-                else CycleHairColor(-g.cols);
-            } else {
-                m_row = NextRow(-1);
-            }
-        }
-    } else {
-        if (downPressed) m_row = NextRow(+1);
-        if (upPressed)   m_row = NextRow(-1);
-    }
+    if (downPressed) m_row = NextRow(+1);
+    if (upPressed)   m_row = NextRow(-1);
 
     if (m_page == kPageAppearance) {
         const int dir = (core::KeyBindings::Pressed(core::KeyBindings::Action::Right) ? 1 : 0) -
@@ -641,15 +695,10 @@ void CharacterCreationState::HandleInput() {
         if (dir != 0) {
             if (m_row == kRowAppGender) CycleGender(dir);
             else if (m_row == kRowAppHairStyle) CycleHairStyle(dir);
-            else if (m_row == kRowAppSkinColor) CycleSkinColor(dir);
-            else if (m_row == kRowAppHairColor) CycleHairColor(dir);
+            else if (m_row == kRowAppFaction) CycleFaction(dir);
             else if (m_row == kRowAppSeed) m_seedText = worldseed::RandomText(); // SX/DX: altro mondo
         }
         if (m_row == kRowAppSeed && IsKeyPressed(KEY_R)) m_seedText = worldseed::RandomText();
-        // Salto rapido nella palette lunga: PagSu/PagGiu = 10 colori alla volta.
-        const int jump = (IsKeyPressed(KEY_PAGE_DOWN) ? 10 : 0) - (IsKeyPressed(KEY_PAGE_UP) ? 10 : 0);
-        if (jump != 0 && m_row == kRowAppSkinColor) CycleSkinColor(jump);
-        if (jump != 0 && m_row == kRowAppHairColor) CycleHairColor(jump);
         // Click diretto su uno swatch della griglia colori.
         if ((m_row == kRowAppSkinColor || m_row == kRowAppHairColor) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             const float sw = static_cast<float>(GetScreenWidth());
@@ -681,17 +730,17 @@ void CharacterCreationState::HandleInput() {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !m_editingName && !m_editingSeed) {
             const float sw2 = static_cast<float>(GetScreenWidth());
             const float sh2 = static_cast<float>(GetScreenHeight());
-            const float pH = std::clamp(sh2 * 0.90f, 600.0f, 760.0f);
+            const float pH = std::min(sh2 - 32.0f, std::clamp(sh2 * 0.90f, 560.0f, 760.0f));
             const float pY = (sh2 - pH) / 2.0f;
-            const bool split = sw2 >= 1050.0f;
-            const float pW = split ? std::clamp(sw2 * 0.52f, 520.0f, 680.0f)
-                                   : std::clamp(sw2 * 0.58f, 580.0f, 760.0f);
-            const float pX = split ? 44.0f : (sw2 - pW) / 2.0f;
+            const bool split = sw2 >= 820.0f;
+            float pW = split ? std::clamp(sw2 * 0.54f, 440.0f, 680.0f) : std::clamp(sw2 - 48.0f, 420.0f, 760.0f);
+            if (split && (sw2 - pW - 72.0f) < 220.0f) pW = std::max(400.0f, sw2 - 220.0f - 72.0f);
+            const float pX = split ? 24.0f : (sw2 - pW) / 2.0f;
             const Vector2 mouse = GetMousePosition();
             for (int r = 0; r <= kRowAppNext; ++r) {
                 const float ry = (r == kRowAppNext)
-                    ? pY + 408.0f : pY + 104.0f + r * 46.0f;
-                const Rectangle rect = { pX + 22.0f, ry - 4.0f, pW - 44.0f, 34.0f };
+                    ? pY + 392.0f : pY + 100.0f + r * 40.0f;
+                const Rectangle rect = { pX + 22.0f, ry - 4.0f, pW - 44.0f, 32.0f };
                 if (!CheckCollisionPointRec(mouse, rect)) continue;
                 const bool wasSelected = (m_row == r);
                 m_row = r;
@@ -702,8 +751,8 @@ void CharacterCreationState::HandleInput() {
                     const int cdir = mouse.x > pX + pW * 0.72f ? 1 : -1;
                     if (r == kRowAppGender) CycleGender(cdir);
                     else if (r == kRowAppHairStyle) CycleHairStyle(cdir);
-                    else if (r == kRowAppSkinColor) CycleSkinColor(cdir);
-                    else if (r == kRowAppHairColor) CycleHairColor(cdir);
+                    else if (r == kRowAppFaction) CycleFaction(cdir);
+                    else if (r == kRowAppSkinColor || r == kRowAppHairColor) m_editingColor = true;
                     else if (r == kRowAppName) m_editingName = true;
                     else if (r == kRowAppSeed) m_editingSeed = true;
                 }
@@ -713,6 +762,8 @@ void CharacterCreationState::HandleInput() {
         if (core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm)) {
             if (m_row == kRowAppName) {
                 m_editingName = true;
+            } else if (m_row == kRowAppSkinColor || m_row == kRowAppHairColor) {
+                m_editingColor = true;
             } else if (m_row == kRowAppSeed) {
                 m_editingSeed = true;
             } else if (m_row == kRowAppNext) {
@@ -747,7 +798,7 @@ void CharacterCreationState::HandleInput() {
             else if (row == kRowPrevPage) { m_page = kPageAppearance; m_row = kRowAppNext; }
             else if (row == kRowConfirm && AllAssigned()) {
                 const core::Character character = Build();
-                if (m_game) m_game->StartNewGameLoading(character, m_seedText);
+                if (m_game) m_game->StartNewGameLoading(character, m_seedText, m_faction);
             } else if (wasSelected && mouse.x > pX + 180.0f) {
                 const int cdir = mouse.x > pX + pW * 0.72f ? 1 : -1;
                 if (row == kRowClass) CycleClass(cdir);
@@ -788,7 +839,7 @@ void CharacterCreationState::HandleInput() {
         }
         if (m_row == kRowConfirm && AllAssigned()) {
             const core::Character character = Build();
-            if (m_game) m_game->StartNewGameLoading(character, m_seedText);
+            if (m_game) m_game->StartNewGameLoading(character, m_seedText, m_faction);
             return;
         }
     }
@@ -901,7 +952,8 @@ void CharacterCreationState::Render() {
     auto rowColor = [&](int row) { return (m_row == row) ? kGoldBright : kBone; };
 
     if (m_page == kPageAppearance) {
-        float y = b.y + 104.0f;
+        const float kAppRowStep = 40.0f;
+        float y = b.y + 100.0f;
 
         // --- Nome ---
         if (m_row == kRowAppName) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
@@ -913,14 +965,14 @@ void CharacterCreationState::Render() {
         if (m_row == kRowAppName && !m_editingName) {
             DrawLabel(font, lang::Get("character.edit_name_hint").c_str(), left + 390.0f, y + 3.0f, 16.0f, Fade(kBone, 0.65f));
         }
-        y += kRowH + 12.0f;
+        y += kAppRowStep;
 
         // --- Sesso ---
         if (m_row == kRowAppGender) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
         DrawLabel(font, lang::Get("character.gender").c_str(), left, y, 22.0f, rowColor(kRowAppGender));
         const std::string genderStr = lang::Get(m_appearance.gender == core::Gender::Female ? "character.gender_female" : "character.gender_male");
         DrawLabel(font, TextFormat("<  %s  >", genderStr.c_str()), left + 200.0f, y, 22.0f, rowColor(kRowAppGender));
-        y += kRowH + 12.0f;
+        y += kAppRowStep;
 
         // --- Capelli ---
         if (m_row == kRowAppHairStyle) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
@@ -936,25 +988,41 @@ void CharacterCreationState::Render() {
             }
         }
         DrawLabel(font, TextFormat("<  %s  >", hairLabel.c_str()), left + 200.0f, y, 22.0f, rowColor(kRowAppHairStyle));
-        y += kRowH + 12.0f;
+        y += kAppRowStep;
 
         // --- Colore Pelle ---
         if (m_row == kRowAppSkinColor) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
         DrawLabel(font, lang::Get("character.skin_color").c_str(), left, y, 22.0f, rowColor(kRowAppSkinColor));
         const int skinIdx = std::clamp(m_appearance.skinColorIndex, 0, kSkinPaletteCount - 1);
-        DrawLabel(font, TextFormat("<  %s  >", kSkinPalette[skinIdx].name), left + 200.0f, y, 22.0f, rowColor(kRowAppSkinColor));
+        DrawLabel(font, (m_row == kRowAppSkinColor && m_editingColor)
+                  ? TextFormat("<  %s  >", kSkinPalette[skinIdx].name)
+                  : TextFormat("[ %s ]", kSkinPalette[skinIdx].name),
+                  left + 200.0f, y, 22.0f, rowColor(kRowAppSkinColor));
         DrawRectangleRec({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, kSkinPalette[skinIdx].color);
         DrawRectangleLinesEx({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);
-        y += kRowH + 12.0f;
+        y += kAppRowStep;
 
         // --- Colore Capelli ---
         if (m_row == kRowAppHairColor) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
         DrawLabel(font, lang::Get("character.hair_color").c_str(), left, y, 22.0f, rowColor(kRowAppHairColor));
         const int hairIdx = std::clamp(m_appearance.hairColorIndex, 0, kHairPaletteCount - 1);
-        DrawLabel(font, TextFormat("<  %s  >", kHairPalette[hairIdx].name), left + 200.0f, y, 22.0f, rowColor(kRowAppHairColor));
+        DrawLabel(font, (m_row == kRowAppHairColor && m_editingColor)
+                  ? TextFormat("<  %s  >", kHairPalette[hairIdx].name)
+                  : TextFormat("[ %s ]", kHairPalette[hairIdx].name),
+                  left + 200.0f, y, 22.0f, rowColor(kRowAppHairColor));
         DrawRectangleRec({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, kHairPalette[hairIdx].color);
         DrawRectangleLinesEx({ left + 390.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);
-        y += kRowH + 12.0f;
+        y += kAppRowStep;
+
+        // --- Reame / Fazione ---
+        if (m_row == kRowAppFaction) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
+        DrawLabel(font, lang::Get("character.realm").c_str(), left, y, 22.0f, rowColor(kRowAppFaction));
+        const int fIdx = std::clamp(m_faction, 0, 2);
+        const std::string factionName = lang::Get("faction.name." + std::to_string(fIdx));
+        DrawLabel(font, TextFormat("<  %s  >", factionName.c_str()), left + 200.0f, y, 22.0f, rowColor(kRowAppFaction));
+        DrawRectangleRec({ left + 430.0f, y + 2.0f, 26.0f, 20.0f }, kFactionSwatch[fIdx]);
+        DrawRectangleLinesEx({ left + 430.0f, y + 2.0f, 26.0f, 20.0f }, 1.0f, kGoldBright);
+        y += kAppRowStep;
 
         // --- Seed del mondo ---
         if (m_row == kRowAppSeed) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH - 2.0f });
@@ -966,17 +1034,19 @@ void CharacterCreationState::Render() {
         if (m_row == kRowAppSeed && !m_editingSeed) {
             DrawLabel(font, lang::Get("character.edit_seed_hint").c_str(), left + 390.0f, y + 3.0f, 16.0f, Fade(kBone, 0.65f));
         }
-        y += kRowH + 40.0f;
 
         // Bottone Avanti
-        if (m_row == kRowAppNext) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH + 6.0f });
+        y = b.y + 392.0f;
+        if (m_row == kRowAppNext) DrawRowHighlight({ left - 10.0f, y - 4.0f, rowW + 20.0f, kRowH + 2.0f });
         DrawTextCentered(font, lang::Get("character.next_page").c_str(), cx, y, 24.0f, rowColor(kRowAppNext));
         if (m_row == kRowAppSkinColor) {
             DrawPaletteGrid(font, kSkinPalette, kSkinPaletteCount,
-                            std::clamp(m_appearance.skinColorIndex, 0, kSkinPaletteCount - 1), b.x, b.y);
+                            std::clamp(m_appearance.skinColorIndex, 0, kSkinPaletteCount - 1),
+                            b.x, b.y, m_editingColor);
         } else if (m_row == kRowAppHairColor) {
             DrawPaletteGrid(font, kHairPalette, kHairPaletteCount,
-                            std::clamp(m_appearance.hairColorIndex, 0, kHairPaletteCount - 1), b.x, b.y);
+                            std::clamp(m_appearance.hairColorIndex, 0, kHairPaletteCount - 1),
+                            b.x, b.y, m_editingColor);
         }
 
         DrawTextCentered(font, lang::Get("character.help").c_str(), cx, b.y + b.height + 14.0f, 18.0f, Fade(kBone, 0.7f));

@@ -580,6 +580,7 @@ void Game::CreateGameSession() {
 
 
 
+    m_questLog.story.playerFaction = m_pendingFaction;
     m_village = std::make_unique<Village>(spawn);
     m_village->SetVillageFaction(spawn, VillageFaction(spawn));
 
@@ -1123,7 +1124,8 @@ void Game::SetupPlayerVisuals() {
 
 
 
-void Game::StartNewGameLoading(const core::Character& character, const std::string& seedText) {
+void Game::StartNewGameLoading(const core::Character& character, const std::string& seedText,
+                               int chosenFaction) {
 
     // Il seed si fissa qui, prima di creare il mondo: da questo momento
     // spawn, terreno, villaggi e strade nascono tutti da lui.
@@ -1136,6 +1138,8 @@ void Game::StartNewGameLoading(const core::Character& character, const std::stri
     ResetGameSession();
 
     m_pendingCharacter = character;
+    m_pendingFaction = (chosenFaction >= 0 && chosenFaction < core::kFactionCount)
+        ? chosenFaction : -1;
 
     m_hasPendingCharacter = true;
 
@@ -1684,7 +1688,16 @@ void Game::TryOpenStrongholdPortal() {
 
 // Fazione di un villaggio: pura funzione di seed e posizione, cosi'
 // lo stesso villaggio e' sempre della stessa fazione in ogni sessione.
+// Se il giocatore ha scelto un reame alla creazione, il villaggio di
+// partenza appartiene a quel reame.
 int Game::VillageFaction(Vector3 villageCenter) const {
+    if (m_village && m_questLog.story.playerFaction >= 0) {
+        const Vector3 home = m_village->CenterPosition();
+        if (std::fabs(villageCenter.x - home.x) < 1.0f &&
+            std::fabs(villageCenter.z - home.z) < 1.0f) {
+            return std::clamp(m_questLog.story.playerFaction, 0, core::kFactionCount - 1);
+        }
+    }
     const std::uint32_t h = worldseed::Mix(
         m_worldSeedValue ^ 0x46414354u ^
         (static_cast<std::uint32_t>(std::llround(villageCenter.x)) * 73856093u) ^
@@ -2829,6 +2842,17 @@ void Game::Render() {
                                 10.0f, 0.45f + 0.8f * darkness);
                         }
                     }
+                }
+            }
+            // Se il giocatore impugna una torcia, illumina attorno a se'.
+            if (m_player) {
+                const auto& eq = m_player->GetCharacter().equipment;
+                if (eq.leftHand == core::items::Torch || eq.rightHand == core::items::Torch) {
+                    const Vector3 pPos = m_player->GetPosition();
+                    m_lightingSystem->RegisterLight(
+                        { { pPos.x, pPos.y + 1.55f, pPos.z },
+                          Color{ 255, 178, 82, 255 }, 11.0f,
+                          0.85f + 0.35f * darkness, 0.9f, false });
                 }
             }
             m_lightingSystem->BeginLightingMode(camera.position);

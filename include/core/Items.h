@@ -65,7 +65,7 @@ struct ItemStack {
 
 // Id degli oggetti: l'ordine DEVE coincidere con la tabella in Items.cpp.
 namespace items {
-enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Egg, ChickenMeat, Feather, LeatherArmor, Chainmail, PlateArmor, StrongholdFragment, Dawnblade, AegisOfDusk, StarfallBow, Count };
+enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Egg, ChickenMeat, Feather, LeatherArmor, Chainmail, PlateArmor, StrongholdFragment, Dawnblade, AegisOfDusk, StarfallBow, Torch, Count };
 }
 
 const std::vector<ItemDef>& AllItems();
