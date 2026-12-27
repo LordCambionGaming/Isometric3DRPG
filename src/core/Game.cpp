@@ -420,6 +420,11 @@ void Game::Shutdown() {
     m_strongholdSiteReady = false;
     m_strongholdMaterialized = false;
     m_strongholdPathAdded = false;
+    m_elvenSiteReady = false;
+    m_elvenMaterialized = false;
+    m_elfDialogueLine = -1;
+    m_inStrongholdDungeon = false;
+    m_sunReturnValue = 0.0f;
     m_inDungeon = false;
 
     if (m_world) m_world.reset();
@@ -868,6 +873,11 @@ void Game::FinishSessionLoading() {
         m_strongholdSiteReady = false;
     m_strongholdMaterialized = false;
     m_strongholdPathAdded = false;
+    m_elvenSiteReady = false;
+    m_elvenMaterialized = false;
+    m_elfDialogueLine = -1;
+    m_inStrongholdDungeon = false;
+    m_sunReturnValue = m_questLog.story.sunRestored ? 1.0f : 0.0f;
     
         SetupPlayerVisuals();
 
@@ -1494,9 +1504,9 @@ void Game::AwardXp(int amount) {
     }
 }
 
-// Un frammento dello Stronghold: arriva da consegne completate e torri
-// conquistate (voci delle fazioni, roba dei cultisti). Servono 4
-// frammenti per aprire il portale; ogni indizio rende l'ago piu' preciso.
+// Un sigillo elfico: arriva da quest della propria fazione e torri
+// conquistate. Quattro sigilli rendono l'ago verso la Foresta di
+// Lirien preciso: gli elfi riconoscono chi li porta.
 void Game::GrantStrongholdClue() {
     core::StoryProgress& story = m_questLog.story;
     if (story.clues >= 4 || !m_player) return;
@@ -1507,7 +1517,7 @@ void Game::GrantStrongholdClue() {
     if (story.step == core::StoryStep::FirstDelivery)
         story.step = core::StoryStep::GatherClues;
     if (story.clues >= 4 && story.step == core::StoryStep::GatherClues)
-        story.step = core::StoryStep::FindStronghold;
+        story.step = core::StoryStep::FindElvenForest;
 }
 
 // Avanzamento capitolo 1: condizioni semplici e libere, in qualsiasi
@@ -1523,11 +1533,17 @@ void Game::UpdateStory() {
         if (dx * dx + dz * dz < 20.0f * 20.0f)
             story.step = core::StoryStep::FirstDelivery;
     }
-    if (story.clues >= 4 && story.step < core::StoryStep::FindStronghold)
+    if (story.playerFaction < 0) PlayerFaction(); // fazione di partenza
+    if (story.clues >= 4 && story.step < core::StoryStep::FindElvenForest)
+        story.step = core::StoryStep::FindElvenForest;
+    if (story.elvesMet && story.step < core::StoryStep::FindStronghold)
         story.step = core::StoryStep::FindStronghold;
     if (story.step == core::StoryStep::FindStronghold && NearStrongholdPortal(pPos))
-        story.step = core::StoryStep::OpenPortal;
-    if (story.portalOpen) story.step = core::StoryStep::ChapterOneDone;
+        story.step = core::StoryStep::DefeatTheCult;
+    if (story.sunRestored) story.step = core::StoryStep::DawnRestored;
+    // Alba finale: il sole sale piano piano fino al ciclo normale.
+    if (story.sunRestored && m_sunReturnValue < 1.0f)
+        m_sunReturnValue = std::min(1.0f, m_sunReturnValue + 0.002f);
 }
 
 // Lo Stronghold: uno solo in tutto Dusk, lontano dal villaggio di
@@ -1601,7 +1617,7 @@ void Game::MaterializeStronghold() {
     m_strongholdMaterialized = true;
     m_world->FlattenAreaLikeVillage(m_strongholdPos.x, m_strongholdPos.z, 24.0f);
     m_world->AddRoadObstacle({ m_strongholdPos.x - 10.0f, m_strongholdPos.z - 10.0f, 20.0f, 20.0f });
-    if (m_questLog.story.clues >= 4 && !m_strongholdPathAdded) {
+    if (m_questLog.story.elvesMet && !m_strongholdPathAdded) {
         m_strongholdPathAdded = true;
         m_world->AddRoadEndpoint(m_strongholdPos.x, m_strongholdPos.z + 16.0f);
     }
@@ -1617,22 +1633,49 @@ bool Game::NearStrongholdPortal(Vector3 pos) {
 
 void Game::TryOpenStrongholdPortal() {
     core::StoryProgress& story = m_questLog.story;
-    if (story.portalOpen) {
-        m_toastText = lang::Get("story.portal_open");
+    if (story.sunRestored) {
+        m_toastText = lang::Get("story.portal_after_dawn");
         m_toastTimer = 5.0f;
         return;
     }
-    if (story.clues < 4) {
+    if (!story.elvesMet) {
+        // Il cancello del culto non si apre con la forza: servono gli
+        // elfi, che conoscono il nome vero e il sigillo per entrare.
         m_toastText = TextFormat(lang::Get("story.portal_locked").c_str(), story.clues);
         m_toastTimer = 5.0f;
         return;
     }
     story.portalOpen = true;
-    story.step = core::StoryStep::ChapterOneDone;
-    m_toastText = lang::Get("story.portal_opened");
-    m_toastTimer = 6.0f;
-    // Qui si passera' al mondo infernale quando arrivano gli asset hell:
-    // per ora il portale si apre e la storia lo registra.
+    if (story.step < core::StoryStep::DefeatTheCult)
+        story.step = core::StoryStep::DefeatTheCult;
+    // Dentro: il dungeon dello Stronghold, stessa struttura a piani
+    // delle torri ma id riservato e boss = capo del culto.
+    m_inStrongholdDungeon = true;
+    EnterDungeon(dungeon::MakeId(2000000, 2000000));
+    if (!m_inDungeon) m_inStrongholdDungeon = false;
+}
+
+// Fazione di un villaggio: pura funzione di seed e posizione, cosi'
+// lo stesso villaggio e' sempre della stessa fazione in ogni sessione.
+int Game::VillageFaction(Vector3 villageCenter) const {
+    const std::uint32_t h = worldseed::Mix(
+        m_worldSeedValue ^ 0x46414354u ^
+        (static_cast<std::uint32_t>(std::llround(villageCenter.x)) * 73856093u) ^
+        (static_cast<std::uint32_t>(std::llround(villageCenter.z)) * 19349663u));
+    return static_cast<int>(h % static_cast<std::uint32_t>(core::kFactionCount));
+}
+
+// La fazione del player e' quella del villaggio di partenza: li' e'
+// cresciuto, li' lo accusano di essere uno stregone come gli altri.
+int Game::PlayerFaction() {
+    core::StoryProgress& story = m_questLog.story;
+    if (story.playerFaction < 0 && m_village)
+        story.playerFaction = VillageFaction(m_village->CenterPosition());
+    return story.playerFaction < 0 ? 0 : story.playerFaction;
+}
+
+std::string Game::FactionName(int faction) const {
+    return lang::Get("faction.name." + std::to_string(std::clamp(faction, 0, 2)));
 }
 
 // Nuova consegna: il carico e la direzione cambiano a ogni missione
@@ -1650,7 +1693,28 @@ bool Game::StartDeliveryQuest(Vector3 originVillage) {
     const Vector3 searchFrom{ originVillage.x + std::cos(angle) * 130.0f,
                               originVillage.y,
                               originVillage.z + std::sin(angle) * 130.0f };
-    const Vector3 dest = Village::FindNearestVillage(*m_world, searchFrom, originVillage);
+    // Solo villaggi della STESSA fazione: le altre due ti accusano di
+    // stregoneria e non ti affidano niente. Si cercano i siti dal seed
+    // attorno alla direzione scelta e vince il piu' vicino di fazione.
+    const int faction = VillageFaction(originVillage);
+    if (faction != PlayerFaction()) return false;
+    Vector3 dest = originVillage;
+    float bestScore = 1e30f;
+    const int centerRx = dungeon::RegionOf(searchFrom.x);
+    const int centerRz = dungeon::RegionOf(searchFrom.z);
+    for (int rx = centerRx - 2; rx <= centerRx + 2; ++rx)
+        for (int rz = centerRz - 2; rz <= centerRz + 2; ++rz) {
+            Vector3 site{};
+            if (!Village::SiteForRegion(*m_world, rx, rz, site)) continue;
+            const float sx = site.x - originVillage.x;
+            const float sz = site.z - originVillage.z;
+            if (sx * sx + sz * sz < 60.0f * 60.0f) continue;
+            if (VillageFaction(site) != faction) continue;
+            const float dx = site.x - searchFrom.x, dz = site.z - searchFrom.z;
+            const float score = dx * dx + dz * dz;
+            if (score < bestScore) { bestScore = score; dest = site; }
+        }
+    if (bestScore >= 1e29f) return false; // nessun villaggio alleato vicino
     const float dx = dest.x - originVillage.x;
     const float dz = dest.z - originVillage.z;
     const float distance = std::sqrt(dx * dx + dz * dz);
@@ -1683,7 +1747,7 @@ bool Game::CompleteQuestAt(Vector3 villageCenter) {
     AwardXp(quest.rewardXp);
     quest.active = false;
     ++m_questLog.completedCount;
-    GrantStrongholdClue(); // le fazioni parlano, se le aiuti
+    GrantStrongholdClue(); // la tua fazione parla: una voce sugli elfi
     return true;
 }
 
@@ -1695,6 +1759,7 @@ core::DungeonProgress& Game::GetDungeonProgress(dungeon::TowerId towerId) {
 }
 
 std::string Game::DungeonTowerName(dungeon::TowerId towerId) const {
+    if (m_inStrongholdDungeon) return lang::Get("story.stronghold_name");
     const int nameIndex = dungeon::NameIndex(m_worldSeedValue, towerId);
     const std::string epithet =
         lang::Get("dungeon.name." + std::to_string(nameIndex));
@@ -1702,6 +1767,7 @@ std::string Game::DungeonTowerName(dungeon::TowerId towerId) const {
 }
 
 Color Game::DungeonTowerColor(dungeon::TowerId towerId) const {
+    if (m_inStrongholdDungeon) return Color{ 96, 64, 140, 255 };
     return dungeon::Accent(m_worldSeedValue, towerId);
 }
 
@@ -1709,6 +1775,7 @@ Color Game::DungeonTowerColor(dungeon::TowerId towerId) const {
 // punto candidato dal villaggio di partenza). Non materializza niente,
 // quindi il DungeonState puo' chiederla in qualsiasi momento.
 int Game::DungeonTowerTier(dungeon::TowerId towerId) {
+    if (m_inStrongholdDungeon) return 5; // finale: il culto e' forte
     const auto it = m_towers.find(towerId);
     if (it != m_towers.end()) return it->second.tier;
     if (!m_village) return 0;
@@ -1815,9 +1882,18 @@ void Game::UpdateStructureStreaming(Vector3 around) {
             return; // una struttura per frame
         }
         if (m_strongholdMaterialized && !m_strongholdPathAdded &&
-            m_questLog.story.clues >= 4) {
+            m_questLog.story.elvesMet) {
             m_strongholdPathAdded = true;
             m_world->AddRoadEndpoint(m_strongholdPos.x, m_strongholdPos.z + 16.0f);
+        }
+    }
+    ResolveElvenForestSite();
+    if (m_elvenSiteReady && !m_elvenMaterialized) {
+        const float dx = around.x - m_elvenPos.x;
+        const float dz = around.z - m_elvenPos.z;
+        if (dx * dx + dz * dz < 200.0f * 200.0f) {
+            MaterializeElvenForest();
+            return; // una struttura per frame
         }
     }
     // Torri: guarda solo le regioni attorno al giocatore e calcola le
@@ -1880,9 +1956,9 @@ bool Game::NearDungeonDoor(dungeon::TowerId towerId, Vector3 pos) {
 
 void Game::EnterDungeon(dungeon::TowerId towerId) {
     if (!m_player || !m_world) return;
-    if (GetDungeonProgress(towerId).collapsed) return;
+    if (!m_inStrongholdDungeon && GetDungeonProgress(towerId).collapsed) return;
     if (m_gameState && m_gameState->GetType() != GameStateType::Playing) return;
-    MaterializeTower(towerId); // per sicurezza: una sola, la sua
+    if (!m_inStrongholdDungeon) MaterializeTower(towerId); // per sicurezza
     m_activeDungeonTower = towerId;
     m_inDungeon = true;
     m_exteriorPosition = m_player->GetPosition();
@@ -1901,12 +1977,23 @@ void Game::EnterDungeon(dungeon::TowerId towerId) {
 
 void Game::ExitDungeon() {
     if (m_gameState && m_gameState->GetType() != GameStateType::Dungeon) return;
-    if (m_inDungeon) {
+    if (m_inDungeon && m_inStrongholdDungeon) {
+        core::DungeonProgress& progress = GetDungeonProgress(m_activeDungeonTower);
+        if (progress.bossDefeated && !m_questLog.story.sunRestored) {
+            // Capo del Culto del Vespro Eterno sconfitto: l'alba torna.
+            m_questLog.story.cultDefeated = true;
+            m_questLog.story.sunRestored = true;
+            m_questLog.story.step = core::StoryStep::DawnRestored;
+            m_sunReturnValue = 0.35f;
+            AwardXp(1000);
+        }
+        m_inStrongholdDungeon = false;
+    } else if (m_inDungeon) {
         core::DungeonProgress& progress = GetDungeonProgress(m_activeDungeonTower);
         if (!progress.collapsed && progress.bossDefeated &&
             progress.altarLooted && progress.swordTaken) {
             progress.collapsed = true;
-            GrantStrongholdClue(); // i cultisti della torre sapevano qualcosa
+            GrantStrongholdClue(); // tra le rovine, un sigillo elfico
         }
     }
     m_inDungeon = false;
@@ -1917,6 +2004,189 @@ void Game::ExitDungeon() {
         m_camera->FollowTarget(m_exteriorPosition);
     }
     SetState(std::make_unique<PlayingState>(this));
+}
+
+// Foresta elfica di Lirien: unico luogo, 550-850 m dal villaggio di
+// partenza in direzione diversa dallo Stronghold, dal seed. Come le
+// strutture: posizione nota alla bussola, materializza solo da vicino.
+void Game::ResolveElvenForestSite() {
+    if (m_elvenSiteReady || !m_village || !m_world) return;
+    m_elvenSiteReady = true;
+    const Vector3 center = m_village->CenterPosition();
+    const std::uint32_t hash = worldseed::Mix(
+        worldseed::SubSeed(m_worldSeedValue, worldseed::System::Dungeon) ^ 0x454C4645u);
+    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+    const float radius = 550.0f + static_cast<float>((hash >> 12) % 300u);
+    const float baseX = center.x + std::cos(angle) * radius;
+    const float baseZ = center.z + std::sin(angle) * radius;
+    float wantX = std::floor(baseX) + 0.5f;
+    float wantZ = std::floor(baseZ) + 0.5f;
+    for (int attempt = 0; attempt < 24; ++attempt) {
+        float x = wantX, z = wantZ;
+        if (attempt > 0) {
+            const std::uint32_t h = worldseed::Mix(hash ^ (attempt * 0x85EBCA6Bu));
+            x = std::floor(baseX + static_cast<float>(h % 129u) - 64.0f) + 0.5f;
+            z = std::floor(baseZ + static_cast<float>((h >> 8) % 129u) - 64.0f) + 0.5f;
+        }
+        if (m_world->IsTerrainWaterAt(x, z)) continue;
+        bool nearVillage = false;
+        const int rx = dungeon::RegionOf(x), rz = dungeon::RegionOf(z);
+        for (int vx = rx - 1; vx <= rx + 1 && !nearVillage; ++vx)
+            for (int vz = rz - 1; vz <= rz + 1 && !nearVillage; ++vz) {
+                Vector3 site{};
+                if (!Village::SiteForRegion(*m_world, vx, vz, site)) continue;
+                const float dx = x - site.x, dz = z - site.z;
+                if (dx * dx + dz * dz < 80.0f * 80.0f) nearVillage = true;
+            }
+        if (nearVillage) continue;
+        wantX = x; wantZ = z;
+        break;
+    }
+    m_elvenPos = { wantX, 6.0f, wantZ };
+}
+
+Vector3 Game::ElvenForestPosition() {
+    if (m_elvenSiteReady) return m_elvenPos;
+    if (!m_village) return m_elvenPos;
+    const Vector3 center = m_village->CenterPosition();
+    const std::uint32_t hash = worldseed::Mix(
+        worldseed::SubSeed(m_worldSeedValue, worldseed::System::Dungeon) ^ 0x454C4645u);
+    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+    const float radius = 550.0f + static_cast<float>((hash >> 12) % 300u);
+    return { std::floor(center.x + std::cos(angle) * radius) + 0.5f, 6.0f,
+             std::floor(center.z + std::sin(angle) * radius) + 0.5f };
+}
+
+void Game::MaterializeElvenForest() {
+    if (m_elvenMaterialized || !m_world) return;
+    ResolveElvenForestSite();
+    if (!m_elvenSiteReady) return;
+    m_elvenMaterialized = true;
+    m_world->FlattenAreaLikeVillage(m_elvenPos.x, m_elvenPos.z, 26.0f);
+    m_world->AddRoadObstacle({ m_elvenPos.x - 12.0f, m_elvenPos.z - 12.0f, 24.0f, 24.0f });
+    if (m_assetManager && m_lightingSystem && !m_elvesReady) {
+        Shader lighting = m_lightingSystem->GetShader();
+        const Color skin{ 238, 214, 190, 255 };
+        const Color cloth[3] = { { 52, 96, 64, 255 }, { 72, 110, 88, 255 }, { 44, 78, 92, 255 } };
+        for (int i = 0; i < 3; ++i)
+            m_elves[static_cast<std::size_t>(i)].SetupVillager(
+                *m_assetManager, &lighting, 0xE1F000u + static_cast<std::uint32_t>(i) * 7919u,
+                skin, cloth[i]);
+        m_elvesReady = true;
+    }
+    RefreshNavigationBounds();
+}
+
+bool Game::NearElvenElder(Vector3 pos) {
+    if (!m_elvenMaterialized) return false;
+    const float dx = pos.x - m_elvenPos.x, dz = pos.z - (m_elvenPos.z - 2.0f);
+    return dx * dx + dz * dz < 4.5f * 4.5f;
+}
+
+// Radura elfica: anello di alberi alti squadrati, pietre in cerchio,
+// tre elfi veri sul modello del player, lucciole nel crepuscolo.
+void Game::RenderElvenForest() {
+    if (!m_player || !m_world || !m_elvenMaterialized) return;
+    const Vector3 base = ElvenForestPosition();
+    const Vector3 pPos = m_player->GetPosition();
+    const float dx = pPos.x - base.x, dz = pPos.z - base.z;
+    if (dx * dx + dz * dz > 220.0f * 220.0f) return;
+    static Model cube{};
+    static bool cubeReady = false;
+    if (!cubeReady) { cube = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f)); cubeReady = true; }
+    if (m_lightingSystem) cube.materials[0].shader = m_lightingSystem->GetShader();
+    auto box = [&](Vector3 pos, float w, float h, float d, Color color, float yaw = 0.0f) {
+        DrawModelEx(cube, pos, { 0.0f, 1.0f, 0.0f }, yaw, { w, h, d }, color);
+    };
+    const Color trunk{ 92, 66, 48, 255 };
+    const Color leafA{ 46, 104, 62, 255 };
+    const Color leafB{ 66, 128, 74, 255 };
+    const Color stone{ 150, 148, 138, 255 };
+    // Alberi in anello attorno alla radura, dal seed: sempre uguali.
+    for (int i = 0; i < 26; ++i) {
+        const std::uint32_t h = worldseed::Mix(m_worldSeedValue ^ (0x7EE5u + i * 2654435761u));
+        const float a = static_cast<float>(i) / 26.0f * 6.2831853f +
+                        static_cast<float>(h % 20u) * 0.01f;
+        const float r = 15.0f + static_cast<float>((h >> 8) % 9u);
+        const float x = base.x + std::cos(a) * r;
+        const float z = base.z + std::sin(a) * r;
+        const float th = 4.5f + static_cast<float>((h >> 16) % 25u) * 0.1f;
+        box({ x, base.y + th * 0.5f, z }, 0.7f, th, 0.7f, trunk);
+        const Color leaf = (i % 2 == 0) ? leafA : leafB;
+        box({ x, base.y + th + 1.6f, z }, 3.6f, 3.2f, 3.6f, leaf, static_cast<float>(h % 45u));
+        box({ x, base.y + th + 3.6f, z }, 2.5f, 2.4f, 2.5f, leaf, static_cast<float>(h % 45u) + 22.0f);
+        box({ x, base.y + th + 5.2f, z }, 1.4f, 1.6f, 1.4f, leafB, static_cast<float>(h % 45u));
+    }
+    // Cerchio di pietre e altare basso al centro-nord della radura.
+    for (int i = 0; i < 9; ++i) {
+        const float a = static_cast<float>(i) / 9.0f * 6.2831853f;
+        box({ base.x + std::cos(a) * 6.5f, base.y + 1.0f, base.z + std::sin(a) * 6.5f },
+            0.9f, 2.0f, 0.7f, stone, a * RAD2DEG);
+    }
+    box({ base.x, base.y + 0.45f, base.z - 3.4f }, 2.6f, 0.9f, 1.2f, stone);
+    box({ base.x, base.y + 1.05f, base.z - 3.4f }, 0.5f, 0.35f, 0.5f, { 120, 220, 160, 255 });
+    // Lucciole: puntini di luce che salgono piano nella radura.
+    const float t = static_cast<float>(GetTime());
+    for (int i = 0; i < 24; ++i) {
+        const std::uint32_t h = worldseed::Mix(0xF17Eu + i * 40503u);
+        const float a = static_cast<float>(h % 628u) * 0.01f + t * 0.07f;
+        const float r = 3.0f + static_cast<float>((h >> 8) % 10u);
+        const float y = base.y + 1.0f + std::fmod(t * 0.25f + static_cast<float>(i) * 0.37f, 2.4f);
+        DrawSphere({ base.x + std::cos(a) * r, y, base.z + std::sin(a) * r },
+                   0.07f, { 190, 255, 170, 255 });
+    }
+    // I tre elfi: anziana al centro, due ai lati, guardano il player.
+    if (m_elvesReady) {
+        const Vector3 spots[3] = {
+            { base.x, base.y, base.z - 2.0f },
+            { base.x - 2.6f, base.y, base.z + 0.6f },
+            { base.x + 2.6f, base.y, base.z + 0.6f } };
+        for (int i = 0; i < 3; ++i) {
+            const float facing = std::atan2(pPos.x - spots[i].x, pPos.z - spots[i].z) * RAD2DEG;
+            m_elves[static_cast<std::size_t>(i)].Render(spots[i], facing, 1.02f);
+        }
+        if (m_player) m_player->RefreshPose();
+    }
+    if (NearElvenElder(pPos) && m_elfDialogueLine < 0) {
+        const std::string label = m_questLog.story.elvesMet
+            ? lang::Get("story.elf_prompt_again") : lang::Get("story.elf_prompt");
+        ui::theme::DrawTextCentered(ui::theme::UIFont(), label.c_str(),
+            GetScreenWidth() * 0.5f, GetScreenHeight() - 140.0f, 24.0f,
+            ui::theme::kGoldBright);
+    }
+}
+
+// Dialogo con gli elfi e schermata finale: pannelli 2D, si va avanti
+// con un click (niente tastiera obbligatoria).
+void Game::RenderStoryOverlays() {
+    const int w = GetScreenWidth(), h = GetScreenHeight();
+    if (m_elfDialogueLine >= 0) {
+        DrawRectangle(0, h - 230, w, 230, { 10, 14, 12, 225 });
+        DrawRectangleLines(24, h - 206, w - 48, 182, { 150, 200, 150, 255 });
+        ui::theme::DrawTextCentered(ui::theme::UIFont(),
+            lang::Get("story.elf_name").c_str(), w * 0.5f, h - 196.0f, 26.0f,
+            ui::theme::kGoldBright);
+        const std::string line =
+            lang::Get("story.elf_line." + std::to_string(m_elfDialogueLine));
+        ui::theme::DrawTextCentered(ui::theme::UIFont(), line.c_str(),
+            w * 0.5f, h - 140.0f, 24.0f, { 235, 240, 225, 255 });
+        ui::theme::DrawTextCentered(ui::theme::UIFont(),
+            lang::Get("story.click_continue").c_str(), w * 0.5f, h - 56.0f, 20.0f,
+            { 170, 190, 170, 255 });
+        return;
+    }
+    if (m_questLog.story.sunRestored && !m_questLog.story.endingSeen) {
+        DrawRectangle(0, 0, w, h, { 20, 16, 10, 170 });
+        ui::theme::DrawTextCentered(ui::theme::UIFont(),
+            lang::Get("story.ending_title").c_str(), w * 0.5f, h * 0.30f, 54.0f,
+            ui::theme::kGoldBright);
+        ui::theme::DrawTextCentered(ui::theme::UIFont(),
+            lang::Get("story.ending_text").c_str(), w * 0.5f, h * 0.46f, 26.0f,
+            { 245, 238, 220, 255 });
+        ui::theme::DrawTextCentered(ui::theme::UIFont(),
+            lang::Get("story.ending_continue").c_str(), w * 0.5f, h * 0.64f, 22.0f,
+            { 220, 205, 170, 255 });
+    }
 }
 
 // Lo Stronghold a schermo: fortezza in rovina attorno a un portale di
@@ -1959,14 +2229,17 @@ void Game::RenderStronghold() {
     box({ base.x + 2.2f, base.y + 3.5f, base.z }, 1.4f, 7.0f, 1.4f, dark);
     box({ base.x, base.y + 7.4f, base.z }, 6.0f, 1.2f, 1.6f, dark);
     // Dentro il portale: buio, o luce infernale se aperto.
-    const Color inside = m_questLog.story.portalOpen
+    const Color inside = (m_questLog.story.elvesMet && !m_questLog.story.sunRestored)
         ? Color{ 255, 90, 40, 220 } : Color{ 10, 8, 16, 255 };
     box({ base.x, base.y + 3.2f, base.z }, 3.2f, 6.4f, 0.4f, inside);
     // Prompt quando sei vicino.
     if (NearStrongholdPortal(pPos)) {
-        const std::string label = m_questLog.story.portalOpen
-            ? lang::Get("story.portal_prompt_open")
-            : TextFormat(lang::Get("story.portal_prompt").c_str(), m_questLog.story.clues);
+        const std::string label = m_questLog.story.sunRestored
+            ? lang::Get("story.portal_after_dawn")
+            : (m_questLog.story.elvesMet
+                   ? lang::Get("story.portal_prompt_open")
+                   : TextFormat(lang::Get("story.portal_prompt").c_str(),
+                                m_questLog.story.clues));
         ui::theme::DrawTextCentered(ui::theme::UIFont(), label.c_str(),
             GetScreenWidth() * 0.5f, GetScreenHeight() - 140.0f, 24.0f,
             ui::theme::kGoldBright);
@@ -2119,6 +2392,11 @@ void Game::ResetGameSession() {
     m_strongholdSiteReady = false;
     m_strongholdMaterialized = false;
     m_strongholdPathAdded = false;
+    m_elvenSiteReady = false;
+    m_elvenMaterialized = false;
+    m_elfDialogueLine = -1;
+    m_inStrongholdDungeon = false;
+    m_sunReturnValue = 0.0f;
     m_inDungeon = false;
 
     m_village.reset();
@@ -2380,7 +2658,7 @@ if (added) {
 void Game::Render() {
 
     if (!m_renderer) return;
-    if (m_lightingSystem) m_lightingSystem->SetSunReturn(0.0f); // crepuscolo eterno: il perche' e' lo Stronghold
+    if (m_lightingSystem) m_lightingSystem->SetSunReturn(m_questLog.story.sunRestored ? std::max(m_sunReturnValue, 0.35f) : 0.0f); // crepuscolo finche' il culto vive
 
 
 
@@ -2506,6 +2784,7 @@ void Game::Render() {
                         GetDungeonProgress(id).collapsed);
                 }
                 RenderStronghold();
+                RenderElvenForest();
             }
 
             if (m_hoveredNpc) {
@@ -2600,21 +2879,29 @@ void Game::Render() {
             // a ogni frammento (300/150/60/0 metri). Senza indizi: niente ago.
             bool markerActive = m_questLog.current.active;
             Vector3 markerTarget{ m_questLog.current.destX, 0.0f, m_questLog.current.destZ };
-            if (!markerActive && m_questLog.story.clues > 0 &&
-                !m_questLog.story.portalOpen) {
-                const Vector3 stronghold = StrongholdPosition();
-                static constexpr float kClueError[5] = { 0.0f, 300.0f, 150.0f, 60.0f, 0.0f };
-                const float err = kClueError[std::clamp(m_questLog.story.clues, 0, 4)];
-                const std::uint32_t hash = worldseed::Mix(m_worldSeedValue ^ 0x434C5545u);
-                const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
-                markerTarget = { stronghold.x + std::cos(angle) * err, 0.0f,
-                                 stronghold.z + std::sin(angle) * err };
-                markerActive = true;
+            if (!markerActive && !m_questLog.story.sunRestored) {
+                if (m_questLog.story.elvesMet) {
+                    // Gli elfi hanno detto dove: ago preciso sullo Stronghold.
+                    const Vector3 stronghold = StrongholdPosition();
+                    markerTarget = { stronghold.x, 0.0f, stronghold.z };
+                    markerActive = true;
+                } else if (m_questLog.story.clues > 0) {
+                    // Sigilli elfici: ago verso Lirien, errore che si stringe.
+                    const Vector3 forest = ElvenForestPosition();
+                    static constexpr float kSealError[5] = { 0.0f, 260.0f, 130.0f, 50.0f, 0.0f };
+                    const float err = kSealError[std::clamp(m_questLog.story.clues, 0, 4)];
+                    const std::uint32_t hash = worldseed::Mix(m_worldSeedValue ^ 0x454C4653u);
+                    const float angle = static_cast<float>(hash % 3600u) / 3600.0f * 6.2831853f;
+                    markerTarget = { forest.x + std::cos(angle) * err, 0.0f,
+                                     forest.z + std::sin(angle) * err };
+                    markerActive = true;
+                }
             }
             m_hud->SetQuestMarker(markerActive, markerTarget, m_player->GetPosition());
             // Pannello obiettivo storia (capitolo 1) in alto a sinistra.
             const int stepIndex = static_cast<int>(m_questLog.story.step);
-            m_hud->SetObjective(lang::Get("story.chapter1_title"),
+            m_hud->SetObjective(lang::Get(stepIndex >= 4 ? "story.chapter2_title"
+                                                         : "story.chapter1_title"),
                 TextFormat(lang::Get("story.objective." + std::to_string(stepIndex)).c_str(),
                            m_questLog.story.clues));
             m_hud->Render(*m_player, camera, m_lightingSystem.get());
@@ -2622,6 +2909,7 @@ void Game::Render() {
                 ui::theme::DrawTextCentered(ui::theme::UIFont(), m_toastText.c_str(),
                     GetScreenWidth() * 0.5f, 90.0f, 26.0f, ui::theme::kGoldBright);
 
+            RenderStoryOverlays();
             for (const auto& [id, tower] : m_towers) {
                 if (!NearDungeonDoor(id, m_player->GetPosition())) continue;
                 const bool collapsed = GetDungeonProgress(id).collapsed;
@@ -2807,7 +3095,44 @@ void Game::Render() {
 
     if (m_camera && m_world && m_player && m_gameState && m_gameState->GetType() == GameStateType::Playing) {
 
+        // Storia a click: dialogo elfi, finale, anziana elfica, cancello.
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (m_elfDialogueLine >= 0) {
+                ++m_elfDialogueLine;
+                if (m_elfDialogueLine > 5) {
+                    m_elfDialogueLine = -1;
+                    core::StoryProgress& story = m_questLog.story;
+                    if (!story.elvesMet) {
+                        story.elvesMet = true;
+                        story.portalOpen = true;
+                        story.step = core::StoryStep::FindStronghold;
+                        m_toastText = lang::Get("story.elves_revealed");
+                        m_toastTimer = 6.0f;
+                        AwardXp(300);
+                    }
+                }
+                return;
+            }
+            if (m_questLog.story.sunRestored && !m_questLog.story.endingSeen) {
+                m_questLog.story.endingSeen = true;
+                return;
+            }
+            if (NearElvenElder(m_player->GetPosition()) &&
+                GetMousePosition().y > GetScreenHeight() - 190.0f) {
+                m_elfDialogueLine = 0;
+                return;
+            }
+            if (NearStrongholdPortal(m_player->GetPosition()) &&
+                GetMousePosition().y > GetScreenHeight() - 190.0f) {
+                TryOpenStrongholdPortal();
+                return;
+            }
+        }
         if (IsKeyPressed(KEY_E)) {
+            if (NearElvenElder(m_player->GetPosition())) {
+                m_elfDialogueLine = 0;
+                return;
+            }
             if (NearStrongholdPortal(m_player->GetPosition())) {
                 TryOpenStrongholdPortal();
                 return;

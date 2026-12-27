@@ -12,7 +12,7 @@ namespace {
 
 using Json = nlohmann::json;
 constexpr const char* kSavePath = "saves/quick_save.json";
-constexpr int kSaveVersion = 6; // v6: torri open world per id + storia Stronghold
+constexpr int kSaveVersion = 7; // v7: fazioni, foresta elfica, culto, alba finale
 
 Json WritePosition(Vector3 position) {
     return Json{ { "x", position.x }, { "y", position.y }, { "z", position.z } };
@@ -180,7 +180,12 @@ bool SaveGame::Write(const SaveGameData& data) {
                     { "chapter", data.quests.story.chapter },
                     { "step", static_cast<int>(data.quests.story.step) },
                     { "clues", data.quests.story.clues },
-                    { "portal_open", data.quests.story.portalOpen }
+                    { "portal_open", data.quests.story.portalOpen },
+                    { "player_faction", data.quests.story.playerFaction },
+                    { "elves_met", data.quests.story.elvesMet },
+                    { "cult_defeated", data.quests.story.cultDefeated },
+                    { "sun_restored", data.quests.story.sunRestored },
+                    { "ending_seen", data.quests.story.endingSeen }
                 } },
                 { "current", {
                     { "active", data.quests.current.active },
@@ -251,10 +256,30 @@ bool SaveGame::Read(SaveGameData& data) {
             if (quests.contains("story") && quests.at("story").is_object()) {
                 const Json& story = quests.at("story");
                 loaded.quests.story.chapter = std::clamp(story.value("chapter", 1), 1, 99);
-                loaded.quests.story.step = static_cast<StoryStep>(
-                    std::clamp(story.value("step", 0), 0, 5));
+                const int rawStep = std::clamp(story.value("step", 0), 0, 6);
                 loaded.quests.story.clues = std::clamp(story.value("clues", 0), 0, 4);
                 loaded.quests.story.portalOpen = story.value("portal_open", false);
+                loaded.quests.story.playerFaction =
+                    std::clamp(story.value("player_faction", -1), -1, 2);
+                loaded.quests.story.elvesMet = story.value("elves_met", false);
+                loaded.quests.story.cultDefeated = story.value("cult_defeated", false);
+                loaded.quests.story.sunRestored = story.value("sun_restored", false);
+                loaded.quests.story.endingSeen = story.value("ending_seen", false);
+                if (version < 7) {
+                    // Migrazione vecchia storia: frammenti -> sigilli,
+                    // "trova Stronghold/portale aperto" -> prima gli elfi.
+                    // Nessun progresso perso: sigilli e portale restano,
+                    // ma la rivelazione elfica va comunque ascoltata.
+                    if (rawStep >= 3)
+                        loaded.quests.story.step = StoryStep::FindElvenForest;
+                    else
+                        loaded.quests.story.step = static_cast<StoryStep>(rawStep);
+                    if (loaded.quests.story.clues >= 4 &&
+                        loaded.quests.story.step < StoryStep::FindElvenForest)
+                        loaded.quests.story.step = StoryStep::FindElvenForest;
+                } else {
+                    loaded.quests.story.step = static_cast<StoryStep>(rawStep);
+                }
             }
             if (quests.contains("current") && quests.at("current").is_object()) {
                 const Json& current = quests.at("current");

@@ -36,26 +36,41 @@ struct ActiveQuest {
     int serial = 0;           // quante missioni hai gia' fatto: cambia il carico
 };
 
-// Storia principale a capitoli, tipo Skyrim, verso lo Stronghold:
-// un unico luogo nascosto lontano nel mondo, dal seed. Non sai dov'e':
-// missioni, fazioni e cultisti lasciano indizi e frammenti, e solo con
-// gli indizi l'ago della bussola comincia a puntare, sempre piu' preciso.
-// Con tutti i frammenti il portale dello Stronghold si apre verso il
-// mondo infernale (capitolo successivo). Le torri sono secondarie.
+// Le tre fazioni di Dusk. Ognuna accusa le altre due di stregoneria:
+// "ci avete rubato il sole". Di giorno resta solo il crepuscolo.
+enum class Faction : std::int8_t {
+    CrimsonDawn = 0,  // Alba Cremisi
+    LunarTide = 1,    // Marea Lunare
+    GoldenEclipse = 2 // Eclisse Dorata
+};
+constexpr int kFactionCount = 3;
+
+// Storia principale: le fazioni si accusano a vicenda, ma la verita'
+// la sanno gli elfi della Foresta di Lirien. Il vero colpevole e' il
+// Culto del Vespro Eterno, chiuso nello Stronghold: sconfiggerlo
+// restituisce a Dusk il ciclo giorno/notte normale.
+// I vecchi "frammenti" sono ora sigilli elfici: prove e indizi che
+// rendono l'ago della bussola verso la foresta sempre piu' preciso.
 enum class StoryStep : std::uint8_t {
-    HearTheVillage = 0,   // parla con chi vive nel villaggio di partenza
-    FirstDelivery = 1,    // una consegna: la prima voce sullo Stronghold
-    GatherClues = 2,      // raccogli frammenti/indizi (consegne, torri, cultisti)
-    FindStronghold = 3,   // hai tutti i frammenti: segui l'ago preciso
-    OpenPortal = 4,       // sei allo Stronghold: apri il portale
-    ChapterOneDone = 5,   // portale aperto: il mondo infernale ti aspetta
+    HearTheVillage = 0,   // ascolta le accuse nel villaggio di partenza
+    FirstDelivery = 1,    // aiuta la tua fazione: prima voce sugli elfi
+    GatherClues = 2,      // raccogli sigilli elfici (quest fazione, torri)
+    FindElvenForest = 3,  // segui l'ago: la Foresta di Lirien e' vicina
+    FindStronghold = 4,   // gli elfi hanno parlato: raggiungi lo Stronghold
+    DefeatTheCult = 5,    // entra nello Stronghold e sconfiggi il culto
+    DawnRestored = 6,     // sole tornato: mondo libero, ciclo normale
 };
 
 struct StoryProgress {
     int chapter = 1;
     StoryStep step = StoryStep::HearTheVillage;
-    int clues = 0;            // frammenti/indizi raccolti
-    bool portalOpen = false;  // portale dello Stronghold aperto
+    int clues = 0;            // sigilli elfici raccolti (0..4)
+    bool portalOpen = false;  // cancello dello Stronghold aperto dagli elfi
+    int playerFaction = -1;   // fazione del player (-1: da assegnare)
+    bool elvesMet = false;    // rivelazione degli elfi ascoltata
+    bool cultDefeated = false;
+    bool sunRestored = false; // finale: giorno/notte normale
+    bool endingSeen = false;  // schermata finale gia' mostrata
 };
 
 struct QuestLog {

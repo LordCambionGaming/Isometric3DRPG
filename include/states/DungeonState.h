@@ -55,6 +55,14 @@ private:
     bool m_hasAction = true;
     std::size_t m_activeEnemyIndex = 0;
     float m_enemyStepTimer = 0.0f;
+    // Percorso nemico casella per casella (centri interi della griglia).
+    std::vector<Vector3> m_enemyPath;
+    std::size_t m_enemyPathIndex = 0;
+    int m_enemyPhase = 0; // 0 prepara, 1 cammina, 2 attacca
+    // Barra azioni cliccabile in basso: il click e' la via principale,
+    // la tastiera resta solo scorciatoia.
+    struct ActionButton { Rectangle rect; int id; bool enabled; std::string label; };
+    std::vector<ActionButton> ActionButtons() const;
 
     std::vector<DungeonEnemy> m_enemies;
     std::vector<Vector3> m_path;

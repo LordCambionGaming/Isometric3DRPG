@@ -62,21 +62,15 @@ Vector2 StairFrontCell(int floor, int side, bool up) {
              static_cast<float>(up ? 3 : -(maxCell - 1)) };
 }
 
-// Zona per usare la scala: 2 colonne x 3 righe davanti all'ingresso
-// (la colonna frontale e quella verso il centro, una riga sopra e una
-// sotto). Prima era UNA casella invisibile: lordcambion non riusciva a
-// salire al piano 2. Ora E funziona anche stando di lato vicino.
+// Zona per usare la scala: SOLO la casella direttamente davanti al
+// pezzo di scala, una fila sola e non piu' larga della rampa (1,2 m).
+// lordcambion: le piattaforme per terra erano troppo grandi. Da lontano
+// resta il clic sui gradini, che ti porta su questa casella da solo.
 bool NearStair(int floor, int side, bool up, float x, float z) {
     if (side == 0) return false;
     const Vector2 front = StairFrontCell(floor, side, up);
-    const int cx = static_cast<int>(std::round(x));
-    const int cz = static_cast<int>(std::round(z));
-    const int frontX = static_cast<int>(front.x);
-    const int frontZ = static_cast<int>(front.y);
-    const bool inColumns = cx == frontX || cx == frontX - side;
-    const bool inRows = up ? (cz >= frontZ - 1 && cz <= frontZ + 1)
-                           : (cz >= frontZ && cz <= frontZ + 2);
-    return inColumns && inRows;
+    return static_cast<int>(std::round(x)) == static_cast<int>(front.x) &&
+           static_cast<int>(std::round(z)) == static_cast<int>(front.y);
 }
 
 // Il clic cade sulla scala? Tutta la striscia dei gradini piu' un margine,
@@ -219,6 +213,12 @@ Model& LitCube(Game* game) {
 void Box(Game* game, float x, float y, float z, float w, float h, float d, Color c) {
     DrawModelEx(LitCube(game), { x, y, z }, { 0.0f, 1.0f, 0.0f }, 0.0f, { w, h, d }, c);
 }
+// Blocco inclinato attorno a X: corrimano e finiali delle scale.
+void RotBoxX(Game* game, float x, float y, float z, float w, float h, float d,
+             float degrees, Color c) {
+    DrawModelEx(LitCube(game), { x, y, z }, { 1.0f, 0.0f, 0.0f }, degrees,
+                { w, h, d }, c);
+}
 
 bool HitsProp(int floor, float x, float z) {
     for (const Prop& p : kProps) {
@@ -351,12 +351,11 @@ void DungeonState::SpawnEnemies() {
         if (progress.IsDefeated(static_cast<int>(i))) continue;
         const Spawn& s = spawns[i];
         const int tier = m_game->DungeonTowerTier(m_towerIndex); // lontano = piu' duro
-        // Piccolo spostamento di spawn dal seed: stessa torre, stessi posti.
+        // Spawn SEMPRE centrato sulla casella (coordinate intere):
+        // niente jitter, un nemico non sta mai in mezzo a due caselle.
         const std::uint32_t hash = dungeon::DungeonHash(
             m_game->GetWorldSeedValue(), m_towerIndex, 0x53504157u + static_cast<std::uint32_t>(i));
         Vector3 spawnPos = s.pos;
-        spawnPos.x += (static_cast<float>(hash % 3u) - 1.0f) * 0.5f;
-        spawnPos.z += (static_cast<float>((hash >> 4) % 3u) - 1.0f) * 0.5f;
         DungeonEnemy enemy;
         enemy.mob = std::make_unique<Enemy>(lang::Get(s.name), spawnPos,
             s.hp + tier * (s.boss ? 6 : 2), s.ac + (tier >= 3 ? 1 : 0));
@@ -446,6 +445,9 @@ void DungeonState::BeginEnemyTurn() {
     m_turnPhase = TurnPhase::EnemyTurn;
     m_activeEnemyIndex = 0;
     m_enemyStepTimer = 0.45f;
+    m_enemyPath.clear();
+    m_enemyPathIndex = 0;
+    m_enemyPhase = 0;
     SetStatus(lang::Get("dungeon.enemies_turn"), 1.6f);
 }
 
@@ -543,25 +545,12 @@ void DungeonState::StartStairTravel(bool up) {
         GoToFloor(m_floor + (up ? 1 : -1), up);
         return;
     }
-    // Prova la casella frontale, poi le altre della zona 2x3, dalla
-    // piu' vicina: un nemico o un prop su una non blocca la salita.
+    // Destinazione: solo la casella davanti alla scala. Verificato che
+    // nessun prop/decorazione la occupa, su nessun piano, e che e' la
+    // stessa casella di arrivo quando cambi piano.
     const Vector2 front = StairFrontCell(m_floor, side, up);
-    std::array<Vector2, 6> cells{};
-    int n = 0;
-    for (int col = 0; col < 2; ++col)
-        for (int row = 0; row < 3; ++row) {
-            const float cz = up ? front.y - 1.0f + static_cast<float>(row)
-                                : front.y + static_cast<float>(row);
-            cells[static_cast<std::size_t>(n++)] =
-                { front.x - static_cast<float>(side * col), cz };
-        }
-    std::sort(cells.begin(), cells.end(), [&](Vector2 a, Vector2 b) {
-        const float da = (a.x - p.x) * (a.x - p.x) + (a.y - p.z) * (a.y - p.z);
-        const float db = (b.x - p.x) * (b.x - p.x) + (b.y - p.z) * (b.y - p.z);
-        return da < db;
-    });
-    for (const Vector2 cell : cells) {
-        if (SetMoveTarget(cell.x, cell.y)) {
+    {
+        if (SetMoveTarget(front.x, front.y)) {
             m_pendingStair = up ? 1 : -1;
             m_pendingTarget = nullptr;
             SetStatus(lang::Get(up ? "dungeon.stairs_going_up"
@@ -1130,7 +1119,7 @@ void DungeonState::Update(float deltaTime) {
     UpdateTrapsAndStealth();
     for (DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
-        e.mob->FaceToward(player->GetPosition()); // guardano il player
+        if (!e.mob->IsMoving()) e.mob->FaceToward(player->GetPosition());
         e.mob->Update(deltaTime);
     }
 
@@ -1213,23 +1202,95 @@ void DungeonState::Update(float deltaTime) {
     DungeonEnemy& enemy = m_enemies[m_activeEnemyIndex];
     Mob* mob = enemy.mob.get();
     const Vector3 pPos = player->GetPosition();
-    Vector3 mPos = mob->GetPosition();
-    const float dx = pPos.x - mPos.x, dz = pPos.z - mPos.z;
-    const float dist = std::sqrt(dx * dx + dz * dz);
     const bool gateOpen = m_game->GetDungeonProgress(m_towerIndex).gateOpen;
-    if (dist > 1.5f) {
-        const float advance = std::min(3.0f, dist - 1.25f);
-        Vector3 next{ mPos.x + dx / dist * advance, 0.0f, mPos.z + dz / dist * advance };
-        if (!IsWalkable(m_floor, next.x, next.z, gateOpen)) {
-            Vector3 slideX{ next.x, 0.0f, mPos.z };
-            Vector3 slideZ{ mPos.x, 0.0f, next.z };
-            if (IsWalkable(m_floor, slideX.x, slideX.z, gateOpen)) next = slideX;
-            else if (IsWalkable(m_floor, slideZ.x, slideZ.z, gateOpen)) next = slideZ;
-            else next = mPos;
+
+    if (m_enemyPhase == 0) {
+        // Prepara: aggancia alla casella e cerca il percorso BFS (4
+        // direzioni, niente diagonali) fino a una casella adiacente al
+        // player, max 3 passi. Prop, scale, saracinesca, altri nemici
+        // e la casella del player bloccano.
+        Vector3 snap = mob->GetPosition();
+        snap.x = std::round(snap.x); snap.z = std::round(snap.z); snap.y = 0.0f;
+        mob->SetPosition(snap);
+        m_enemyPath.clear();
+        m_enemyPathIndex = 0;
+        const float dist0 = Vector3Distance(pPos, snap);
+        if (dist0 > 1.5f) {
+            const auto [sx, sz] = CellFor(snap.x, snap.z);
+            const auto [px, pz] = CellFor(pPos.x, pPos.z);
+            std::array<int, kGrid * kGrid> parents;
+            parents.fill(-1);
+            std::queue<int> open;
+            const int startIdx = CellIndex(sx, sz);
+            parents[static_cast<std::size_t>(startIdx)] = startIdx;
+            open.push(startIdx);
+            int goalIdx = -1;
+            constexpr int dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+            auto occupied = [&](float cx, float cz) {
+                if (std::fabs(pPos.x - cx) < 0.6f && std::fabs(pPos.z - cz) < 0.6f)
+                    return true;
+                for (const DungeonEnemy& other : m_enemies) {
+                    if (&other == &enemy || other.floor != m_floor ||
+                        !other.mob || !other.mob->IsAlive()) continue;
+                    const Vector3 op = other.mob->GetPosition();
+                    if (std::fabs(op.x - cx) < 0.6f && std::fabs(op.z - cz) < 0.6f)
+                        return true;
+                }
+                return false;
+            };
+            while (!open.empty() && goalIdx < 0) {
+                const int cur = open.front(); open.pop();
+                const int cx = cur % kGrid, cz = cur / kGrid;
+                if (std::abs(cx - px) + std::abs(cz - pz) == 1) { goalIdx = cur; break; }
+                for (const auto& d : dirs) {
+                    const int nx = cx + d[0], nz = cz + d[1];
+                    if (nx < 0 || nx >= kGrid || nz < 0 || nz >= kGrid) continue;
+                    const int nIdx = CellIndex(nx, nz);
+                    if (parents[static_cast<std::size_t>(nIdx)] >= 0) continue;
+                    const float centerX = static_cast<float>(nx - 7);
+                    const float centerZ = static_cast<float>(nz - 7);
+                    if (!IsWalkable(m_floor, centerX, centerZ, gateOpen)) continue;
+                    if (occupied(centerX, centerZ)) continue;
+                    parents[static_cast<std::size_t>(nIdx)] = cur;
+                    open.push(nIdx);
+                }
+            }
+            if (goalIdx >= 0) {
+                std::vector<int> reversed;
+                for (int cur = goalIdx; cur != startIdx;
+                     cur = parents[static_cast<std::size_t>(cur)])
+                    reversed.push_back(cur);
+                std::reverse(reversed.begin(), reversed.end());
+                if (reversed.size() > 3) reversed.resize(3);
+                for (const int cell : reversed)
+                    m_enemyPath.push_back({ static_cast<float>(cell % kGrid - 7),
+                                            0.0f,
+                                            static_cast<float>(cell / kGrid - 7) });
+            }
         }
-        mob->MoveToAnimated(next, 0.45f); // cammina, non si teletrasporta
-        mPos = next;
+        m_enemyPhase = m_enemyPath.empty() ? 2 : 1;
+        m_enemyStepTimer = 0.05f;
+        return;
     }
+    if (m_enemyPhase == 1) {
+        // Cammina casella per casella, orientato verso il passo.
+        if (m_enemyPathIndex < m_enemyPath.size()) {
+            mob->MoveToAnimated(m_enemyPath[m_enemyPathIndex], 0.28f);
+            ++m_enemyPathIndex;
+            m_enemyStepTimer = 0.32f;
+            return;
+        }
+        // Arrivo esatto sul centro casella, poi guarda il player.
+        Vector3 snap = mob->GetPosition();
+        snap.x = std::round(snap.x); snap.z = std::round(snap.z); snap.y = 0.0f;
+        mob->SetPosition(snap);
+        mob->FaceToward(pPos);
+        m_enemyPhase = 2;
+        m_enemyStepTimer = 0.30f;
+        return;
+    }
+    // Fase attacco, da fermo sulla sua casella.
+    const Vector3 mPos = mob->GetPosition();
     if (Vector3Distance(pPos, mPos) <= 1.65f) {
         mob->FaceToward(pPos);
         mob->PlayAttackVisual();
@@ -1249,7 +1310,53 @@ void DungeonState::Update(float deltaTime) {
         SetStatus(mob->GetName() + lang::Get("dungeon.enemy_advance"), 1.6f);
     }
     ++m_activeEnemyIndex;
-    m_enemyStepTimer = 0.65f;
+    m_enemyPhase = 0;
+    m_enemyPath.clear();
+    m_enemyPathIndex = 0;
+    m_enemyStepTimer = 0.45f;
+}
+
+
+// Barra azioni: sei pulsanti sempre visibili in basso, cliccabili.
+// id: 0 Attacca, 1 Usa/Sali/Scendi, 2 Furtivita', 3 Inventario,
+//     4 Fine turno, 5 Esci dal portone.
+std::vector<DungeonState::ActionButton> DungeonState::ActionButtons() const {
+    const float sw = static_cast<float>(GetScreenWidth());
+    const float sh = static_cast<float>(GetScreenHeight());
+    const bool playerTurn = m_turnPhase == TurnPhase::PlayerTurn;
+    Player* player = m_game->GetPlayer();
+    const Vector3 p = player ? player->GetPosition() : Vector3{};
+    const int maxCell = kMaxCell[static_cast<std::size_t>(m_floor)];
+    const bool atDoor = m_floor == 0 &&
+        std::hypot(p.x, p.z - static_cast<float>(maxCell)) <= 2.4f;
+    std::string useLabel = lang::Get("dungeon.btn_use");
+    if (m_floor < 3 && NearStair(m_floor, kUpSide[static_cast<std::size_t>(m_floor)], true, p.x, p.z))
+        useLabel = lang::Get("dungeon.btn_up");
+    else if (m_floor > 0 && NearStair(m_floor, kDownSide[static_cast<std::size_t>(m_floor)], false, p.x, p.z))
+        useLabel = lang::Get("dungeon.btn_down");
+    else if (atDoor)
+        useLabel = lang::Get("dungeon.btn_exit");
+    const bool canUse = !CurrentPrompt().empty();
+    const float gap = 12.0f;
+    const float bw = std::min(158.0f, (sw - 64.0f - 5.0f * gap) / 6.0f);
+    const float bh = 62.0f;
+    const float total = 6.0f * bw + 5.0f * gap;
+    const float x0 = sw * 0.5f - total * 0.5f;
+    const float y = sh - 78.0f;
+    auto rect = [&](int i) {
+        return Rectangle{ x0 + i * (bw + gap), y, bw, bh };
+    };
+    return {
+        { rect(0), 0, playerTurn && m_hasAction && NearestLivingEnemy() != nullptr,
+          lang::Get("dungeon.btn_attack") },
+        { rect(1), 1, playerTurn && canUse, useLabel },
+        { rect(2), 2, playerTurn && m_stealthCooldown <= 0.0f,
+          lang::Get("dungeon.btn_stealth") },
+        { rect(3), 3, true, lang::Get("dungeon.btn_inventory") },
+        { rect(4), 4, playerTurn && CombatActive(),
+          lang::Get("dungeon.end_turn") },
+        { rect(5), 5, playerTurn && atDoor, lang::Get("dungeon.btn_exit") },
+    };
 }
 
 void DungeonState::Render() {
@@ -1326,8 +1433,8 @@ void DungeonState::Render() {
     // Log ultimi eventi in basso a sinistra: dadi, danni, prove.
     if (!m_log.empty()) {
         const float logH = 26.0f + static_cast<float>(m_log.size()) * 22.0f;
-        panel({ 16.0f, sh - 84.0f - logH, 560.0f, logH });
-        float y = sh - 84.0f - logH + 12.0f;
+        panel({ 16.0f, sh - 140.0f - logH, 560.0f, logH });
+        float y = sh - 140.0f - logH + 12.0f;
         for (const std::string& line : m_log) {
             ui::theme::DrawTextCentered(font, line.c_str(), 296.0f, y, 16.0f,
                                         Color{ 255, 215, 130, 255 });
@@ -1335,27 +1442,126 @@ void DungeonState::Render() {
         }
     }
 
-    // Prompt contestuale [E] sopra la barra comandi.
+    // Prompt contestuale: piastra con doppio outline dorato, come i
+    // pannelli personaggio/inventario di lordcambion (niente barra nera
+    // piatta): ombra, fondo ferro, outline esterno spesso, outline
+    // interno sottile e rombi d'angolo.
+    auto plaque = [](Rectangle r, Color outer, Color inner, Color fill) {
+        DrawRectangleRec({ r.x + 5.0f, r.y + 6.0f, r.width, r.height },
+                         Fade(BLACK, 0.55f));
+        DrawRectangleGradientV(static_cast<int>(r.x), static_cast<int>(r.y),
+                               static_cast<int>(r.width),
+                               static_cast<int>(r.height), fill,
+                               Color{ 18, 13, 14, 242 });
+        DrawRectangleLinesEx(r, 3.0f, outer);
+        DrawRectangleLinesEx({ r.x + 5.0f, r.y + 5.0f, r.width - 10.0f,
+                               r.height - 10.0f }, 1.0f, inner);
+        for (const float cx : { r.x, r.x + r.width })
+            for (const float cy : { r.y, r.y + r.height })
+                DrawPoly({ cx, cy }, 4, 5.0f, 45.0f, outer);
+    };
     const std::string prompt = CurrentPrompt();
     if (!prompt.empty()) {
-        const Rectangle box = { sw * 0.5f - 230.0f, sh - 128.0f, 460.0f, 40.0f };
-        panel(box);
-        ui::theme::DrawTextCentered(font, prompt.c_str(), sw * 0.5f, sh - 118.0f,
+        const Rectangle box = { sw * 0.5f - 230.0f, sh - 130.0f, 460.0f, 40.0f };
+        plaque(box, ui::theme::kGoldDim, Fade(ui::theme::kGold, 0.45f),
+               Color{ 42, 30, 24, 242 });
+        ui::theme::DrawTextCentered(font, prompt.c_str(), sw * 0.5f, sh - 120.0f,
                                     20.0f, ui::theme::kGoldBright);
     }
 
-    // Comandi sempre visibili in basso.
-    const Rectangle banner = { sw * 0.5f - 430.0f, sh - 68.0f, 860.0f, 44.0f };
-    panel(banner);
-    ui::theme::DrawTextCentered(font, lang::Get("dungeon.banner").c_str(),
-        sw * 0.5f, banner.y + 13.0f, 16.0f, ui::theme::kBone);
+    // Azioni come carte/piastre singole, stesso linguaggio outline dei
+    // suoi pannelli personaggio: doppio bordo oro, angoli a rombo,
+    // casella-icona come gli slot inventario, hover che solleva la
+    // carta e accende l'outline. Nessuna barra nera dietro.
+    {
+        const auto buttons = ActionButtons();
+        const Vector2 mouse = GetMousePosition();
+        for (const ActionButton& b : buttons) {
+            const bool hover = b.enabled && CheckCollisionPointRec(mouse, b.rect);
+            const bool active = b.enabled &&
+                ((b.id == 1 && !prompt.empty()) || (b.id == 2 && m_stealth));
+            Rectangle card = b.rect;
+            if (hover) card.y -= 4.0f;
+            if (hover)
+                DrawRectangleLinesEx({ card.x - 3.0f, card.y - 3.0f,
+                                       card.width + 6.0f, card.height + 6.0f },
+                                     1.0f, Fade(ui::theme::kGoldBright, 0.55f));
+            const Color outer = !b.enabled ? Fade(ui::theme::kGoldDim, 0.38f)
+                              : hover || active ? ui::theme::kGoldBright
+                                                : ui::theme::kGoldDim;
+            const Color inner = !b.enabled ? Fade(ui::theme::kGoldDim, 0.22f)
+                              : hover || active
+                                  ? Fade(ui::theme::kGoldBright, 0.75f)
+                                  : Fade(ui::theme::kGold, 0.45f);
+            const Color fill = !b.enabled ? Color{ 26, 23, 24, 225 }
+                             : hover ? Color{ 82, 58, 30, 248 }
+                             : active ? Color{ 68, 48, 28, 248 }
+                                      : Color{ 44, 32, 26, 242 };
+            plaque(card, outer, inner, fill);
 
-    if (playerTurn && CombatActive()) {
-        const Rectangle btn = EndTurnButtonRect();
-        const bool hover = CheckCollisionPointRec(GetMousePosition(), btn);
-        DrawRectangleRounded(btn, 0.12f, 6, hover ? Color{ 58, 42, 26, 240 } : Color{ 28, 22, 18, 230 });
-        DrawRectangleRoundedLines(btn, 0.12f, 6, ui::theme::kGoldBright);
-        ui::theme::DrawTextCentered(font, lang::Get("dungeon.end_turn").c_str(), btn.x + btn.width * 0.5f, btn.y + 12.0f, 17.0f, ui::theme::kGoldBright);
+            // Casella icona: slot inventario in miniatura, doppio outline.
+            const Rectangle slot = { card.x + 10.0f, card.y + 12.0f, 38.0f, 38.0f };
+            DrawRectangleRec(slot, b.enabled ? Color{ 20, 16, 14, 235 }
+                                             : Color{ 18, 17, 18, 220 });
+            DrawRectangleLinesEx(slot, hover ? 2.5f : 1.5f, outer);
+            DrawRectangleLinesEx({ slot.x + 2.0f, slot.y + 2.0f,
+                                   slot.width - 4.0f, slot.height - 4.0f },
+                                 1.0f, inner);
+            const Color ink = b.enabled ? ui::theme::kGoldBright
+                                        : Color{ 118, 110, 100, 255 };
+            const float ix = slot.x + slot.width * 0.5f;
+            const float iy = slot.y + slot.height * 0.5f;
+            switch (b.id) {
+                case 0: // spada diagonale con guardia
+                    DrawLineEx({ ix - 9.0f, iy + 10.0f }, { ix + 10.0f, iy - 11.0f }, 3.0f, ink);
+                    DrawLineEx({ ix - 11.0f, iy + 4.0f }, { ix - 3.0f, iy + 12.0f }, 3.0f, ink);
+                    DrawCircleV({ ix - 11.0f, iy + 12.0f }, 2.5f, ink);
+                    break;
+                case 1: // gradini
+                    DrawLineEx({ ix - 12.0f, iy + 11.0f }, { ix - 4.0f, iy + 11.0f }, 3.0f, ink);
+                    DrawLineEx({ ix - 4.0f, iy + 11.0f }, { ix - 4.0f, iy + 3.0f }, 3.0f, ink);
+                    DrawLineEx({ ix - 4.0f, iy + 3.0f }, { ix + 4.0f, iy + 3.0f }, 3.0f, ink);
+                    DrawLineEx({ ix + 4.0f, iy + 3.0f }, { ix + 4.0f, iy - 5.0f }, 3.0f, ink);
+                    DrawLineEx({ ix + 4.0f, iy - 5.0f }, { ix + 12.0f, iy - 5.0f }, 3.0f, ink);
+                    break;
+                case 2: // occhio furtivo
+                    DrawPolyLines({ ix, iy }, 4, 14.0f, 0.0f, ink);
+                    DrawCircleV({ ix, iy }, 4.0f, ink);
+                    break;
+                case 3: // zaino
+                    DrawRectangleLinesEx({ ix - 9.0f, iy - 11.0f, 18.0f, 23.0f }, 2.5f, ink);
+                    DrawLineEx({ ix - 9.0f, iy - 3.0f }, { ix + 9.0f, iy - 3.0f }, 2.0f, ink);
+                    DrawRectangleLinesEx({ ix - 4.0f, iy + 3.0f, 8.0f, 6.0f }, 1.5f, ink);
+                    break;
+                case 4: // clessidra fine turno
+                    DrawTriangleLines({ ix - 9.0f, iy - 12.0f }, { ix + 9.0f, iy - 12.0f },
+                                      { ix, iy }, ink);
+                    DrawTriangleLines({ ix - 9.0f, iy + 12.0f }, { ix + 9.0f, iy + 12.0f },
+                                      { ix, iy }, ink);
+                    break;
+                default: // portone / uscita
+                    DrawRectangleLinesEx({ ix - 8.0f, iy - 12.0f, 16.0f, 24.0f }, 2.5f, ink);
+                    DrawLineEx({ ix, iy - 12.0f }, { ix, iy + 12.0f }, 1.5f, ink);
+                    DrawCircleV({ ix + 4.0f, iy }, 2.0f, ink);
+                    break;
+            }
+
+            // Testo accanto all'icona, rimpicciolito finche' ci sta.
+            const float textX = slot.x + slot.width + 9.0f;
+            const float textW = card.x + card.width - textX - 9.0f;
+            float size = 17.0f;
+            while (size > 11.0f &&
+                   MeasureTextEx(font, b.label.c_str(), size, size / 10.0f).x > textW)
+                size -= 1.0f;
+            DrawTextEx(font, b.label.c_str(),
+                       { textX + 2.0f, card.y + (card.height - size) * 0.5f + 2.0f },
+                       size, size / 10.0f, Fade(BLACK, 0.8f));
+            DrawTextEx(font, b.label.c_str(),
+                       { textX, card.y + (card.height - size) * 0.5f },
+                       size, size / 10.0f,
+                       b.enabled ? ui::theme::kBone
+                                 : Color{ 122, 114, 104, 255 });
+        }
     }
 
     if (Camera3DController* camera = m_game->GetCamera()) {
@@ -1381,7 +1587,14 @@ void DungeonState::HandleInput() {
         return;
     }
     if (IsKeyPressed(KEY_C)) { TryStealth(); return; }
-    if (m_turnPhase != TurnPhase::PlayerTurn) return;
+    if (m_turnPhase != TurnPhase::PlayerTurn) {
+        if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON))
+            for (const ActionButton& b : ActionButtons())
+                if (b.id == 3 && b.enabled &&
+                    CheckCollisionPointRec(GetMousePosition(), b.rect))
+                    m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game));
+        return;
+    }
     if (IsKeyPressed(KEY_SPACE) && CombatActive()) { BeginEnemyTurn(); return; }
     if (IsKeyPressed(KEY_E)) { InteractNearby(); return; }
     if (IsKeyPressed(KEY_F) && m_hasAction && CombatActive()) {
@@ -1389,8 +1602,17 @@ void DungeonState::HandleInput() {
         return;
     }
     if (!IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) return;
-    if (CombatActive() && CheckCollisionPointRec(GetMousePosition(), EndTurnButtonRect())) {
-        BeginEnemyTurn();
+    for (const ActionButton& b : ActionButtons()) {
+        if (!CheckCollisionPointRec(GetMousePosition(), b.rect)) continue;
+        if (!b.enabled) return; // pulsante spento: il clic non passa oltre
+        switch (b.id) {
+            case 0: if (Mob* nearest = NearestLivingEnemy()) AttackMob(nearest); break;
+            case 1: InteractNearby(); break;
+            case 2: TryStealth(); break;
+            case 3: m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game)); break;
+            case 4: BeginEnemyTurn(); break;
+            case 5: InteractNearby(); break; // esci dal portone
+        }
         return;
     }
     Camera3DController* camera = m_game->GetCamera();
@@ -1471,6 +1693,12 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
     // Pavimento a scacchiera con bordo e tappeto centrale nord-sud.
     for (int cz = -maxCell; cz <= maxCell; ++cz) {
         for (int cx = -maxCell; cx <= maxCell; ++cx) {
+            // Apertura vera sopra la scala che scende: niente piastrelle
+            // a coprire i gradini sotto quota pavimento.
+            if (floor > 0 &&
+                cx == kDownSide[static_cast<std::size_t>(floor)] * maxCell &&
+                cz <= 3)
+                continue;
             const bool border = std::abs(cx) == maxCell || std::abs(cz) == maxCell;
             Color c = border ? pal.wallDark
                              : (((cx + cz) & 1) ? pal.floorA : pal.floorB);
@@ -1574,46 +1802,129 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
         }
     }
 
-    // Scale interne lungo la parete, direzioni opposte e coerenti:
-    // quella che sale parte dai piedi a sud e sale verso nord; quella
-    // che scende parte dal pianerottolo a nord e scende verso sud,
-    // affondando sotto il pavimento. Non puntano mai uguale.
+    // Scale interne in pietra lungo la parete, proporzionate all'uomo
+    // (larghe 1,2 m, alzata 0,20, pedata 0,62): pedata chiara con
+    // toro, alzata scura rientrata, giunti sulla pedata, fascia
+    // laterale a gradoni bassa con corrimano inclinato su colonnine.
+    // Niente piu' blocchi pieni larghi quanto la stanza ne' parapetto
+    // muro che copre i gradini alla camera. Solo resa visiva: celle,
+    // clic ed E restano quelli di sempre.
+    const Color stoneTread{ 140, 130, 114, 255 };
+    const Color stoneCore{ 94, 86, 74, 255 };
+    const Color stoneCheek{ 124, 114, 98, 255 };
+    const Color stoneRiser{ 88, 80, 70, 255 };
+    const Color stoneTrim{ 160, 148, 128, 255 };
     auto staircase = [&](int side, bool up) {
         if (side == 0) return;
-        const float x = side * (half - 1.05f);
-        const int steps = 10;
-        const float zTop = -static_cast<float>(maxCell) + 0.6f;
-        const float zBottom = 3.6f;
+        const float x = side * (half - 0.88f);          // centro rampa
+        const float innerX = x - side * 0.58f;          // lato stanza
+        const int steps = 15;
+        const float zFirst = 3.45f;                     // primo gradino (sud)
+        const float dz = 0.62f;                         // pedata
+        const float rise = 0.20f;                       // alzata
         for (int i = 0; i < steps; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(steps - 1);
+            const float z = zFirst - i * dz;
+            // Quota pedata: sale verso nord, oppure scende sotto il
+            // pavimento partendo dal pianerottolo nord.
+            const float top = up ? 0.20f + i * rise
+                                 : -0.20f - (steps - 1 - i) * rise;
             if (up) {
-                const float z = zBottom + (zTop - zBottom) * t;
-                const float top = 0.32f + t * 2.7f;
-                Box(game, x, top * 0.5f, z, 1.7f, top, 0.78f,
-                    i % 2 ? pal.wallDark : pal.wall);
-                // Parapetto a gradoni sul lato interno.
-                Box(game, x - side * 0.95f, (top + 0.55f) * 0.5f, z,
-                    0.28f, top + 0.55f, 0.78f, pal.wallDark);
+                // Nucleo portante rientrato, non un blocco pieno.
+                Box(game, x, (top - 0.09f) * 0.5f, z, 1.02f, top - 0.09f,
+                    0.60f, stoneCore);
+                // Pannello incassato sul fianco verso la stanza.
+                if (i % 3 == 1 && top > 1.0f) {
+                    const float ph = std::min(top - 0.55f, 1.35f);
+                    Box(game, innerX - side * 0.085f, ph * 0.5f + 0.12f, z,
+                        0.04f, ph, 0.40f, stoneRiser);
+                    Box(game, innerX - side * 0.09f, ph + 0.16f, z,
+                        0.05f, 0.07f, 0.48f, stoneTrim);
+                }
             } else {
-                // Gradini che scendono dal pianerottolo nord verso sud,
-                // sotto quota pavimento, dentro l'apertura.
-                const float z = zTop + (zBottom - zTop) * t;
-                const float top = -0.28f - t * 2.4f;
-                Box(game, x, top - 0.14f, z, 1.7f, 0.28f, 0.78f,
-                    i % 2 ? pal.wallDark : pal.wall);
-                // Muretto sul lato interno dell'apertura.
-                Box(game, x - side * 0.95f, 0.28f, z,
-                    0.28f, 0.56f, 0.78f, pal.wallDark);
+                // Parete della fossa sotto i gradini che scendono.
+                Box(game, x + side * 0.52f, -1.55f, z, 0.16f, 3.1f, 0.62f,
+                    stoneRiser);
+                Box(game, innerX + side * 0.04f, -1.55f, z, 0.14f, 3.1f,
+                    0.62f, stoneCore);
+            }
+            // Pedata con toro sporgente e giunti tra lastre.
+            Box(game, x, top - 0.045f, z, 1.24f, 0.09f, 0.68f, stoneTread);
+            Box(game, x, top - 0.07f, z + 0.32f, 1.24f, 0.05f, 0.07f,
+                stoneTrim);
+            for (const float jx : { -0.31f, 0.31f })
+                Box(game, x + jx, top + 0.004f, z, 0.025f, 0.01f, 0.56f,
+                    mortar);
+            // Alzata scura rientrata: contrasto tra un gradino e l'altro.
+            Box(game, x, top - 0.14f, z + 0.29f, 1.10f, 0.18f, 0.04f,
+                stoneRiser);
+            // Fascia laterale a gradoni, bassa: segue i gradini senza
+            // coprirli, con cappello chiaro.
+            const float cheekTop = up ? top + 0.13f : 0.30f;
+            const float cheekBase = up ? 0.0f : -0.05f;
+            Box(game, innerX, (cheekTop + cheekBase) * 0.5f, z, 0.16f,
+                cheekTop - cheekBase, 0.64f, stoneCheek);
+            if (up)
+                for (const float cy : { 0.6f, 1.2f, 1.8f, 2.4f })
+                    if (cheekTop > cy + 0.25f)
+                        Box(game, innerX - side * 0.085f, cy, z, 0.02f,
+                            0.035f, 0.62f, mortar);
+            Box(game, innerX, cheekTop + 0.03f, z, 0.21f, 0.06f, 0.68f,
+                stoneTrim);
+        }
+        // Colonnine e corrimano inclinato sul lato stanza.
+        const float railAngle = std::atan2(3.0f * rise, 3.0f * dz) * RAD2DEG;
+        for (int i = 0; i < steps; i += 3) {
+            const float z = zFirst - i * dz;
+            const float top = up ? 0.20f + i * rise
+                                 : -0.20f - (steps - 1 - i) * rise;
+            const float base = up ? top + 0.16f : 0.36f;
+            const float postTop = up ? top + 0.78f : 0.92f - i * 0.045f;
+            Box(game, innerX, (base + postTop) * 0.5f, z, 0.10f,
+                postTop - base, 0.10f, stoneCore);
+            Box(game, innerX, postTop + 0.035f, z, 0.15f, 0.07f, 0.15f,
+                stoneTrim);
+            if (i + 3 < steps) {
+                const float zMid = z - 1.5f * dz;
+                const float yMid = up ? top + 1.5f * rise + 0.82f
+                                      : 0.96f - (i + 1.5f) * 0.045f;
+                const float len = std::sqrt(9.0f * dz * dz +
+                                            9.0f * rise * rise) + 0.12f;
+                RotBoxX(game, innerX, yMid, zMid, 0.11f, 0.08f, len,
+                        up ? railAngle : -4.2f, woodDark);
             }
         }
-        if (!up) {
-            // Fondo scuro dell'apertura, sotto i gradini che scendono.
-            Box(game, x, -1.6f, (zTop + zBottom) * 0.5f, 1.7f, 0.2f,
-                zBottom - zTop, Color{ 18, 16, 20, 255 });
+        // Pilastrino di partenza con finiale, ai piedi della rampa.
+        {
+            const float baseY = up ? 0.0f : 0.0f;
+            Box(game, innerX, baseY + 0.48f, zFirst + 0.42f, 0.24f, 0.96f,
+                0.24f, stoneCore);
+            Box(game, innerX, baseY + 1.0f, zFirst + 0.42f, 0.32f, 0.09f,
+                0.32f, stoneTrim);
+            RotBoxX(game, innerX, baseY + 1.16f, zFirst + 0.42f, 0.20f,
+                    0.20f, 0.20f, 45.0f, stoneTrim);
+            Box(game, innerX - side * 0.13f, baseY + 0.62f, zFirst + 0.42f,
+                0.03f, 0.22f, 0.12f, accent);
         }
-        // Arco all'ingresso nord della rampa, chiave col colore torre.
-        Box(game, x, 3.45f, zTop - 0.2f, 2.1f, 0.4f, 0.6f, pal.wallDark);
-        Box(game, x, 3.2f, zTop - 0.2f, 0.4f, 0.35f, 0.65f, accent);
+        if (up) {
+            // Pianerottolo nord e arco d'ingresso sobrio.
+            const float zLand = zFirst - steps * dz - 0.25f;
+            Box(game, x, 1.48f, zLand, 1.24f, 2.96f, 0.75f, stoneCore);
+            Box(game, x, 3.0f, zLand, 1.30f, 0.10f, 0.82f, stoneTread);
+            for (const float px : { x - 0.62f, x + 0.62f })
+                Box(game, px, 1.75f, zLand - 0.42f, 0.24f, 3.5f, 0.30f,
+                    stoneCore);
+            Box(game, x, 3.42f, zLand - 0.42f, 1.55f, 0.34f, 0.34f,
+                stoneTrim);
+            Box(game, x, 3.18f, zLand - 0.42f, 0.30f, 0.28f, 0.38f, accent);
+        } else {
+            // Fondo buio della fossa e soglia del pianerottolo nord.
+            Box(game, x, -3.05f, zFirst - steps * dz * 0.5f, 1.24f, 0.15f,
+                steps * dz + 0.6f, Color{ 16, 14, 18, 255 });
+            const float zLand = zFirst - steps * dz - 0.25f;
+            Box(game, x, -0.05f, zLand, 1.30f, 0.10f, 0.82f, stoneTread);
+            Box(game, x, 0.03f, zLand + 0.38f, 1.30f, 0.05f, 0.07f,
+                stoneTrim);
+        }
     };
     staircase(kUpSide[static_cast<std::size_t>(floor)], true);
     staircase(kDownSide[static_cast<std::size_t>(floor)], false);
@@ -1658,20 +1969,34 @@ void DungeonState::RenderDungeon(Game* game, Ray hoverRay) {
                                                      : Color{ 235, 80, 80, 255 });
     }
 
-    // Zona per usare le scale: piastrelle dorate pulsanti davanti
-    // all'ingresso, cosi' si capisce dove stare e che si puo' salire.
+    // Zona per usare le scale: contorno dorato sottile e pulsante sul
+    // pavimento, con velo appena accennato. Niente lastre gialle piene.
     {
-        const float pulse = 0.35f + 0.25f * std::sin(static_cast<float>(GetTime()) * 4.0f);
-        const Color gold = Fade(Color{ 255, 200, 80, 255 }, pulse);
+        const float pulse = 0.55f + 0.35f * std::sin(static_cast<float>(GetTime()) * 4.0f);
+        const Color gold = Fade(Color{ 232, 190, 96, 255 }, pulse);
+        const Color veil = Fade(Color{ 232, 190, 96, 255 }, 0.07f);
         auto drawZone = [&](int side, bool up) {
             if (side == 0) return;
+            // Solo la casella davanti alla scala: 0,92 x 0,92, una fila,
+            // piu' stretta della rampa (1,24). Niente piattaforma grande.
             const Vector2 front = StairFrontCell(floor, side, up);
-            for (int col = 0; col < 2; ++col)
-                for (int row = 0; row < 3; ++row) {
-                    const float cz = up ? front.y - 1.0f + static_cast<float>(row)
-                                        : front.y + static_cast<float>(row);
-                    Box(game, front.x - static_cast<float>(side * col), 0.05f, cz,
-                        0.92f, 0.06f, 0.92f, gold);
+            const float x0 = front.x - 0.46f;
+            const float x1 = front.x + 0.46f;
+            const float z0 = front.y - 0.46f;
+            const float z1 = front.y + 0.46f;
+            const float cx = (x0 + x1) * 0.5f, cz = (z0 + z1) * 0.5f;
+            Box(game, cx, 0.025f, cz, x1 - x0, 0.03f, z1 - z0, veil);
+            Box(game, cx, 0.045f, z0, x1 - x0, 0.035f, 0.07f, gold);
+            Box(game, cx, 0.045f, z1, x1 - x0, 0.035f, 0.07f, gold);
+            Box(game, x0, 0.045f, cz, 0.07f, 0.035f, z1 - z0, gold);
+            Box(game, x1, 0.045f, cz, 0.07f, 0.035f, z1 - z0, gold);
+            // Segni d'angolo a L, come una soglia incisa.
+            for (const float px : { x0, x1 })
+                for (const float pz : { z0, z1 }) {
+                    Box(game, px + (px == x0 ? 0.10f : -0.10f), 0.05f, pz,
+                        0.24f, 0.04f, 0.09f, gold);
+                    Box(game, px, 0.05f, pz + (pz == z0 ? 0.10f : -0.10f),
+                        0.09f, 0.04f, 0.24f, gold);
                 }
         };
         if (floor < 3) drawZone(kUpSide[static_cast<std::size_t>(floor)], true);

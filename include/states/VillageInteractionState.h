@@ -32,6 +32,7 @@ private:
     int m_selected = 0;
     int m_lastClicked = -1; // Minecraft-style: first click selects, second click activates
     std::string m_messageKey;
+    std::string m_messageText; // testo gia' composto (accuse tra fazioni)
 
     std::vector<Choice> Choices() const;
     void SelectChoice(int index);

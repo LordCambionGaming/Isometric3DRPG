@@ -61,6 +61,7 @@ public:
     // Movimento animato verso la destinazione: cammina invece di
     // teletrasportarsi, con la clip Walk legata alla distanza.
     void MoveToAnimated(Vector3 target, float durationSeconds);
+    bool IsMoving() const { return m_moveDuration > 0.0f && m_moveTimer < m_moveDuration; }
     BoundingBox GetBounds() const override;
 
     virtual void Heal(int amount) {

@@ -127,6 +127,11 @@ std::vector<VillageInteractionState::Choice> VillageInteractionState::Choices() 
 }
 
 void VillageInteractionState::HandleQuest() {
+    // Quest solo nella propria fazione: gli altri ti credono stregone.
+    if (m_game->VillageFaction(m_npc.villageCenter) != m_game->PlayerFaction()) {
+        m_messageKey = "quest.enemy_faction";
+        return;
+    }
     core::QuestLog& quests = m_game->GetQuestLog();
     // Consegna riuscita: sei nel villaggio di arrivo e parli con chi
     // comanda o col chierico. Oro e XP arrivano subito.
@@ -153,20 +158,32 @@ void VillageInteractionState::SelectChoice(int index) {
     if (index < 0 || index >= static_cast<int>(choices.size())) return;
     const Choice choice = choices[static_cast<std::size_t>(index)];
     switch (choice.action) {
-        case Action::Talk:
+        case Action::Talk: {
             m_page = Page::Talk;
             m_selected = 0;
             m_lastClicked = -1;
             m_messageKey = "village.talk." + RoleKey();
+            // Ogni fazione accusa le altre due di aver rubato il sole.
+            const int mine = m_game->VillageFaction(m_npc.villageCenter);
+            const int accusedA = (mine + 1) % core::kFactionCount;
+            const int accusedB = (mine + 2) % core::kFactionCount;
+            m_messageText = lang::Get(m_messageKey) + " " +
+                TextFormat(lang::Get("faction.accusation").c_str(),
+                           m_game->FactionName(mine).c_str(),
+                           m_game->FactionName(accusedA).c_str(),
+                           m_game->FactionName(accusedB).c_str());
             break;
+        }
         case Action::Trade:
             m_page = Page::Trade;
             m_messageKey.clear();
+            m_messageText.clear();
             m_selected = 0;
             m_lastClicked = -1;
             break;
         case Action::Quest:
             m_page = Page::Quest;
+            m_messageText.clear();
             m_selected = 0;
             m_lastClicked = -1;
             HandleQuest();
@@ -231,7 +248,7 @@ void VillageInteractionState::Render() {
 
     std::string subtitle = lang::Get("village.role." + RoleKey());
     if (m_page == Page::Talk || m_page == Page::Quest) {
-        subtitle = lang::Get(m_messageKey);
+        subtitle = m_messageText.empty() ? lang::Get(m_messageKey) : m_messageText;
         const core::ActiveQuest& quest = m_game->GetQuestLog().current;
         if (m_page == Page::Quest && quest.active) {
             const std::string cargo =

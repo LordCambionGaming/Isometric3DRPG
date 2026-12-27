@@ -17,6 +17,7 @@
 #include "core/SaveGame.h"
 #include "world/WorldSeed.h"
 #include "world/DungeonTowers.h"
+#include "rendering/HumanoidVisual.h"
 #include <entities/Mob.h>
 #include "ui/HUD.h"
 #include "ui/InteractionMenu.h"
@@ -70,6 +71,14 @@ public:
     Vector3 StrongholdPosition();
     bool NearStrongholdPortal(Vector3 pos);
     void TryOpenStrongholdPortal();
+    // Fazioni: ogni villaggio appartiene a una delle tre (dal seed).
+    // Le quest si prendono e si consegnano solo nella propria fazione.
+    int VillageFaction(Vector3 villageCenter) const;
+    int PlayerFaction();
+    std::string FactionName(int faction) const;
+    // Foresta elfica di Lirien: POI unico dal seed, come lo Stronghold.
+    Vector3 ElvenForestPosition();
+    bool NearElvenElder(Vector3 pos);
     void EnterVillageBuilding(int buildingIndex);
     void ExitVillageBuilding();
     void EnterForestEncounter();
@@ -207,6 +216,15 @@ private:
     bool m_strongholdMaterialized = false;
     bool m_strongholdPathAdded = false;
     Vector3 m_strongholdPos{};
+    bool m_inStrongholdDungeon = false;
+    // Foresta elfica: sito dal seed, materializza solo da vicino.
+    bool m_elvenSiteReady = false;
+    bool m_elvenMaterialized = false;
+    Vector3 m_elvenPos{};
+    int m_elfDialogueLine = -1; // -1 chiuso, 0..n battute rivelazione
+    std::array<HumanoidVisual, 3> m_elves;
+    bool m_elvesReady = false;
+    float m_sunReturnValue = 0.0f; // sale a 1 dopo il finale (alba)
     std::string m_toastText;      // messaggio temporaneo (level up, indizi)
     float m_toastTimer = 0.0f;
     float m_exploreDistance = 0.0f; // metri percorsi: XP esplorazione
@@ -217,9 +235,13 @@ private:
     void MaterializeTower(dungeon::TowerId towerId);
     void ResolveStrongholdSite();
     void MaterializeStronghold();
+    void ResolveElvenForestSite();
+    void MaterializeElvenForest();
+    void RenderElvenForest();
+    void RenderStoryOverlays(); // dialogo elfi + schermata finale (click)
     void UpdateStory(); // avanza il capitolo quando le condizioni ci sono
-    void GrantStrongholdClue(); // frammento/indizio da missioni e torri
-    void RenderStronghold(); // fortezza nascosta + portale (asset hell dopo)
+    void GrantStrongholdClue(); // sigillo elfico da missioni e torri
+    void RenderStronghold(); // fortezza del Culto del Vespro Eterno
     std::vector<std::unique_ptr<Chicken>> m_wildChickens;
     float m_chickenSpawnTimer = 4.0f;
     unsigned int m_chickenSpawnRng = 0xC0FFEE42u;
