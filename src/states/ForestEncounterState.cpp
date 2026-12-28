@@ -1,5 +1,6 @@
 #include "states/ForestEncounterState.h"
 #include "states/InventoryState.h"
+#include "states/DiceRollState.h"
 #include "core/CombatSystem.h"
 #include "core/Game.h"
 #include "core/KeyBindings.h"
@@ -44,16 +45,20 @@ std::pair<int, int> ForestCellForPosition(float x, float z) {
     return { cx, cz };
 }
 
+// Centro esatto della casella che contiene il punto: nessuno sta
+// mai in mezzo a due caselle.
+Vector3 SnapToCellCenter(Vector3 pos) {
+    const auto [cx, cz] = ForestCellForPosition(pos.x, pos.z);
+    const Vector2 center = ForestGridPosition(cx, cz);
+    return { center.x, 0.0f, center.y };
+}
+
 bool IsForestCellWalkable(int cellX, int cellZ) {
     if (cellX <= 0 || cellX >= kForestGridSizeX - 1) return false;
     if (cellZ <= 0 || cellZ >= kForestGridSizeZ - 1) {
         return cellX >= 5 && cellX <= 6;
     }
     return true;
-}
-
-Rectangle EndTurnButtonRect() {
-    return { GetScreenWidth() - 190.0f, GetScreenHeight() - 72.0f, 166.0f, 44.0f };
 }
 
 } // namespace
@@ -64,8 +69,24 @@ ForestEncounterState::ForestEncounterState(Game* game)
 }
 
 void ForestEncounterState::Enter() {
-    if (m_entered) return; // ripresa da pausa: turno e mosse restano
+    if (m_entered) {
+        // Ripresa da board dadi / inventario / pausa: applica l'esito
+        // dell'attacco lanciato, turno e mosse restano.
+        ProcessAttackOutcome();
+        return;
+    }
     m_entered = true;
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
+    m_attackMob = nullptr;
+    m_enemyPath.clear();
+    m_enemyPathIndex = 0;
+    m_enemyPhase = 0;
+    // Player e mob agganciati al centro della loro casella.
+    if (Player* player = m_game->GetPlayer())
+        player->StopMovement(SnapToCellCenter(player->GetPosition()));
+    for (auto& mob : m_game->GetForestEncounterMobs())
+        if (mob) mob->SetPosition(SnapToCellCenter(mob->GetPosition()));
     m_path.clear();
     m_pathIndex = 0;
     m_moving = false;
@@ -105,6 +126,8 @@ Mob* ForestEncounterState::NearestLivingEnemy() const {
 }
 
 void ForestEncounterState::BeginPlayerTurn() {
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
     m_turnPhase = TurnPhase::PlayerTurn;
     m_movesLeft = kPlayerMovesPerTurn;
     m_hasAction = true;
@@ -122,15 +145,64 @@ void ForestEncounterState::BeginEnemyTurn() {
     m_pathIndex = 0;
     m_moving = false;
     m_pendingTarget = nullptr;
+    m_playerMenuOpen = false;
+    m_enemyMenuMob = nullptr;
     m_turnPhase = TurnPhase::EnemyTurn;
     m_activeEnemyIndex = 0;
     m_enemyStepTimer = 0.45f;
+    m_enemyPath.clear();
+    m_enemyPathIndex = 0;
+    m_enemyPhase = 0;
     m_statusText = lang::Get("forest.enemy_turn");
     m_statusTimer = 2.0f;
 }
 
 void ForestEncounterState::SetMoveTarget(float x, float z) {
-    if (m_turnPhase != TurnPhase::PlayerTurn) return;
+    if (m_turnPhase != TurnPhase::PlayerTurn) {
+        // Turno nemici: click apre comunque le box (inventario, nome/HP),
+        // Attacca e Fine turno restano spenti nelle opzioni.
+        if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+            Camera3DController* cam = m_game->GetCamera();
+            if (cam) {
+                const Ray r = GetMouseRay(GetMousePosition(), cam->GetCamera());
+                for (auto& mob : m_game->GetForestEncounterMobs()) {
+                    if (!mob || !mob->IsAttackable()) continue;
+                    if (GetRayCollisionBox(r, mob->GetBounds()).hit) {
+                        m_enemyMenuMob = mob.get();
+                        m_playerMenuOpen = false;
+                        return;
+                    }
+                }
+                if (Player* pl = m_game->GetPlayer()) {
+                    const Vector3 pp = pl->GetPosition();
+                    const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                              { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+                    if (GetRayCollisionBox(r, box).hit) {
+                        m_playerMenuOpen = !m_playerMenuOpen;
+                        m_enemyMenuMob = nullptr;
+                        return;
+                    }
+                }
+            }
+            // Click sulle voci inventario / fuori: gestiti sotto.
+            if (m_playerMenuOpen || m_enemyMenuMob) {
+                for (const ActionButton& b : PlayerMenuOptions())
+                    if (b.id == 3 && b.enabled &&
+                        CheckCollisionPointRec(GetMousePosition(), b.rect)) {
+                        m_playerMenuOpen = false;
+                        m_game->OpenOverlayState(
+                            std::make_unique<InventoryState>(m_game));
+                        return;
+                    }
+                for (const ActionButton& b : EnemyMenuOptions())
+                    if (CheckCollisionPointRec(GetMousePosition(), b.rect))
+                        return;
+                m_playerMenuOpen = false;
+                m_enemyMenuMob = nullptr;
+            }
+        }
+        return;
+    }
     if (HasLivingEnemies() && m_movesLeft <= 0) {
         m_statusText = lang::Get("forest.no_moves");
         m_statusTimer = 2.0f;
@@ -170,6 +242,15 @@ void ForestEncounterState::SetMoveTarget(float x, float z) {
             const int nz = cz + d[1];
             if (nx < 0 || nx >= kForestGridSizeX || nz < 0 || nz >= kForestGridSizeZ) continue;
             if (!IsForestCellWalkable(nx, nz)) continue;
+            // I mob vivi occupano la loro casella: non ci si passa sopra.
+            bool occupied = false;
+            for (const auto& mob : m_game->GetForestEncounterMobs()) {
+                if (!mob || !mob->IsAlive()) continue;
+                const auto [mx, mz] = ForestCellForPosition(
+                    mob->GetPosition().x, mob->GetPosition().z);
+                if (mx == nx && mz == nz) { occupied = true; break; }
+            }
+            if (occupied) continue;
             const int nIdx = ForestCellIndex(nx, nz);
             if (parents[static_cast<std::size_t>(nIdx)] >= 0) continue;
             parents[static_cast<std::size_t>(nIdx)] = cur;
@@ -202,17 +283,30 @@ void ForestEncounterState::SetMoveTarget(float x, float z) {
 void ForestEncounterState::AttackMob(Mob* mob) {
     if (m_turnPhase != TurnPhase::PlayerTurn || !m_hasAction) return;
     Player* player = m_game->GetPlayer();
-    core::CombatSystem* combat = m_game->GetCombatSystem();
-    if (!player || !mob || !mob->IsAttackable() || !combat) return;
+    if (!player || !mob || !mob->IsAttackable()) return;
 
     const core::Character& ch = player->GetCharacter();
     const core::WeaponDef weapon = ch.ActiveWeapon();
     const float dist = Vector3Distance(player->GetPosition(), mob->GetPosition());
     if (dist > weapon.range + 0.6f) {
-        // Auto-approach the enemy and attack on arrival if in range.
+        // Avvicinati alla casella libera piu' vicina al nemico, poi
+        // attacca all'arrivo se sei in gittata (come nel dungeon).
         if (m_movesLeft > 0) {
             m_pendingTarget = mob;
-            SetMoveTarget(mob->GetPosition().x, mob->GetPosition().z);
+            const auto [mx, mz] = ForestCellForPosition(
+                mob->GetPosition().x, mob->GetPosition().z);
+            float bestDist = 1e30f;
+            Vector2 bestCell{ player->GetPosition().x, player->GetPosition().z };
+            constexpr int dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+            for (const auto& d : dirs) {
+                const int cx = mx + d[0], cz = mz + d[1];
+                if (!IsForestCellWalkable(cx, cz)) continue;
+                const Vector2 center = ForestGridPosition(cx, cz);
+                const float dd = Vector3Distance(
+                    player->GetPosition(), { center.x, 0.0f, center.y });
+                if (dd < bestDist) { bestDist = dd; bestCell = center; }
+            }
+            SetMoveTarget(bestCell.x, bestCell.y);
             m_statusText = lang::Get("forest.approach") + mob->GetName() + "...";
             m_statusTimer = 1.6f;
         } else {
@@ -222,42 +316,43 @@ void ForestEncounterState::AttackMob(Mob* mob) {
         return;
     }
     m_pendingTarget = nullptr;
+    // Il dado lo lancia il giocatore sulla board gotica (d20 + danno),
+    // come nel dungeon: niente danno automatico. L'encounter resta
+    // sospeso sotto e riprende identico alla chiusura.
+    m_attackMob = mob;
+    m_attackHpBefore = mob->GetCurrentHP();
+    m_attackRolled = false;
+    m_attackHit = false;
+    DiceRollOptions options;
+    options.resumeSuspendedOnFinish = true;
+    options.onCombatFinish = [this](bool rolled, bool hit) {
+        m_attackRolled = rolled;
+        m_attackHit = hit;
+    };
+    m_game->OpenOverlayState(
+        std::make_unique<DiceRollState>(m_game, mob, std::move(options)));
+}
 
-    m_hasAction = false;
-
-    const int mod = ((weapon.grip == core::WeaponGrip::Bow)
-        ? ch.Modifier(core::Ability::Dex)
-        : ch.Modifier(core::Ability::Str)) + weapon.magicBonus;
-    const core::AttackRollResult atk = combat->RollAttack(
-        mod + ch.ProficiencyBonus(), mob->GetArmorClass());
-    if (atk.isHit) {
-        const core::DamageRollResult dmg = combat->RollDamage(weapon.damage, mod,
-            atk.resultType == core::CombatResult::CriticalSuccess);
-        const int totalDmg = dmg.totalDamage;
-        const bool willDie = (mob->GetCurrentHP() - totalDmg) <= 0;
-        Game* game = m_game;
-        mob->PauseAI(3.0f);
-        const bool started = player->StartAttack(mob->GetPosition(), [game, mob, totalDmg]() {
-            if (!mob) return;
-            mob->ResumeAI();
-            if (!mob->IsAlive()) return;
-            mob->TakeDamage(totalDmg);
-            if (!mob->IsAlive() && game) game->AwardXp(40);
-        });
-        if (!started) {
-            mob->ResumeAI();
-            mob->TakeDamage(totalDmg);
-            if (!mob->IsAlive()) m_game->AwardXp(40);
+void ForestEncounterState::ProcessAttackOutcome() {
+    if (!m_attackMob) return; // ripresa da inventario/pausa
+    Mob* mob = m_attackMob;
+    m_attackMob = nullptr;
+    if (!m_attackRolled) return; // board chiusa senza lanciare: azione salva
+    m_hasAction = false; // azione consumata dal tiro
+    const int damage = std::max(0, m_attackHpBefore - mob->GetCurrentHP());
+    if (m_attackHit && damage > 0) {
+        if (!mob->IsAlive()) {
+            m_game->AwardXp(40);
+            m_statusText = mob->GetName() + lang::Get("forest.defeated");
+        } else {
+            m_statusText = lang::Get("forest.hit") + mob->GetName() +
+                lang::Get("forest.for_damage") + std::to_string(damage) +
+                lang::Get("forest.damage");
         }
-        m_statusText = willDie
-            ? (mob->GetName() + " sconfitto!")
-            : (lang::Get("forest.hit") + mob->GetName() + lang::Get("forest.for_damage") + std::to_string(totalDmg) + lang::Get("forest.damage"));
     } else {
-        player->StartAttack(mob->GetPosition());
-        m_statusText = lang::Get("forest.missed") + mob->GetName() + lang::Get("forest.roll_vs_ac") + std::to_string(atk.totalAttack) + " vs CA " + std::to_string(mob->GetArmorClass()) + ")";
+        m_statusText = lang::Get("forest.missed") + mob->GetName();
     }
     m_statusTimer = 2.5f;
-
     if (!HasLivingEnemies()) {
         m_movesLeft = kPlayerMovesPerTurn;
         m_hasAction = true;
@@ -292,11 +387,13 @@ void ForestEncounterState::Update(float deltaTime) {
             const float nextX = before.x + dx * ratio;
             const float nextZ = before.z + dz * ratio;
 
-            // Nord = avanti, sempre aperto. Sud = indietro: solo a
-            // bosco libero, con nemici vivi non si fugge.
+            // Uscita andando alla fine del bosco (nord): sempre
+            // aperta, anche con nemici vivi, come piace a lordcambion.
+            // Sud = indietro: solo a bosco libero. In entrambi i casi
+            // si torna esattamente dov'eri prima, niente avanti.
             if (std::fabs(nextX) <= 1.0f &&
                 (nextZ <= -5.2f || (nextZ >= 5.2f && !HasLivingEnemies()))) {
-                m_game->ExitForestEncounter(nextZ <= -5.2f);
+                m_game->ExitForestEncounter(false);
                 return;
             }
 
@@ -332,7 +429,9 @@ void ForestEncounterState::Update(float deltaTime) {
         return;
     }
 
-    // EnemyTurn: process one living enemy at a time in turn-based sequence.
+    // Turno nemici: uno alla volta, casella per casella come nel
+    // dungeon. Spawn e arrivo sempre al centro casella, movimento
+    // ortogonale BFS (alberi ai bordi, altri mob e player bloccano).
     player->MoveBy({}, deltaTime);
     m_enemyStepTimer -= deltaTime;
     if (m_enemyStepTimer > 0.0f) return;
@@ -340,6 +439,7 @@ void ForestEncounterState::Update(float deltaTime) {
     auto& mobs = m_game->GetForestEncounterMobs();
     while (m_activeEnemyIndex < mobs.size() && (!mobs[m_activeEnemyIndex] || !mobs[m_activeEnemyIndex]->IsAlive())) {
         ++m_activeEnemyIndex;
+        m_enemyPhase = 0;
     }
     if (m_activeEnemyIndex >= mobs.size()) {
         BeginPlayerTurn();
@@ -348,20 +448,87 @@ void ForestEncounterState::Update(float deltaTime) {
 
     Mob* mob = mobs[m_activeEnemyIndex].get();
     const Vector3 pPos = player->GetPosition();
-    Vector3 mPos = mob->GetPosition();
-    const float dx = pPos.x - mPos.x;
-    const float dz = pPos.z - mPos.z;
-    const float dist = std::sqrt(dx * dx + dz * dz);
 
-    if (dist > 1.5f) {
-        const float advance = std::min(3.0f, dist - 1.25f);
-        mPos.x += (dx / dist) * advance;
-        mPos.z += (dz / dist) * advance;
-        mob->MoveToAnimated(mPos, 0.45f); // cammina, non si teletrasporta
+    if (m_enemyPhase == 0) {
+        // Prepara: aggancia al centro casella e cerca il percorso
+        // fino a una casella adiacente al player, max 3 passi.
+        const Vector3 snap = SnapToCellCenter(mob->GetPosition());
+        mob->SetPosition(snap);
+        m_enemyPath.clear();
+        m_enemyPathIndex = 0;
+        if (Vector3Distance(pPos, snap) > 1.5f) {
+            const auto [sx, sz] = ForestCellForPosition(snap.x, snap.z);
+            const auto [px, pz] = ForestCellForPosition(pPos.x, pPos.z);
+            std::array<int, kForestCellCount> parents;
+            parents.fill(-1);
+            std::queue<int> open;
+            const int startIdx = ForestCellIndex(sx, sz);
+            parents[static_cast<std::size_t>(startIdx)] = startIdx;
+            open.push(startIdx);
+            int goalIdx = -1;
+            constexpr int dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+            auto occupied = [&](int cx, int cz) {
+                if (cx == px && cz == pz) return true;
+                for (const auto& other : mobs) {
+                    if (!other || other.get() == mob || !other->IsAlive()) continue;
+                    const auto [ox, oz] = ForestCellForPosition(
+                        other->GetPosition().x, other->GetPosition().z);
+                    if (ox == cx && oz == cz) return true;
+                }
+                return false;
+            };
+            while (!open.empty() && goalIdx < 0) {
+                const int cur = open.front(); open.pop();
+                const int cx = cur % kForestGridSizeX;
+                const int cz = cur / kForestGridSizeX;
+                if (std::abs(cx - px) + std::abs(cz - pz) == 1) { goalIdx = cur; break; }
+                for (const auto& d : dirs) {
+                    const int nx = cx + d[0], nz = cz + d[1];
+                    if (nx < 0 || nx >= kForestGridSizeX ||
+                        nz < 0 || nz >= kForestGridSizeZ) continue;
+                    if (!IsForestCellWalkable(nx, nz)) continue;
+                    if (occupied(nx, nz)) continue;
+                    const int nIdx = ForestCellIndex(nx, nz);
+                    if (parents[static_cast<std::size_t>(nIdx)] >= 0) continue;
+                    parents[static_cast<std::size_t>(nIdx)] = cur;
+                    open.push(nIdx);
+                }
+            }
+            if (goalIdx >= 0) {
+                std::vector<int> reversed;
+                for (int cur = goalIdx; cur != startIdx;
+                     cur = parents[static_cast<std::size_t>(cur)])
+                    reversed.push_back(cur);
+                std::reverse(reversed.begin(), reversed.end());
+                if (reversed.size() > 3) reversed.resize(3);
+                for (const int cell : reversed) {
+                    const Vector2 pos = ForestGridPosition(
+                        cell % kForestGridSizeX, cell / kForestGridSizeX);
+                    m_enemyPath.push_back({ pos.x, 0.0f, pos.y });
+                }
+            }
+        }
+        m_enemyPhase = m_enemyPath.empty() ? 2 : 1;
+        m_enemyStepTimer = 0.05f;
+        return;
     }
-
-    const float newDist = Vector3Distance(pPos, mPos);
-    if (newDist <= 1.65f) {
+    if (m_enemyPhase == 1) {
+        // Cammina una casella alla volta, orientato verso il passo.
+        if (m_enemyPathIndex < m_enemyPath.size()) {
+            mob->MoveToAnimated(m_enemyPath[m_enemyPathIndex], 0.28f);
+            ++m_enemyPathIndex;
+            m_enemyStepTimer = 0.32f;
+            return;
+        }
+        mob->SetPosition(SnapToCellCenter(mob->GetPosition()));
+        mob->FaceToward(pPos);
+        m_enemyPhase = 2;
+        m_enemyStepTimer = 0.30f;
+        return;
+    }
+    // Fase attacco, da fermo sulla sua casella.
+    const Vector3 mPos = mob->GetPosition();
+    if (Vector3Distance(pPos, mPos) <= 1.65f) {
         mob->FaceToward(pPos);
         mob->PlayAttackVisual();
         core::CombatSystem* combat = m_game->GetCombatSystem();
@@ -383,7 +550,91 @@ void ForestEncounterState::Update(float deltaTime) {
     }
 
     ++m_activeEnemyIndex;
-    m_enemyStepTimer = 0.65f;
+    m_enemyPhase = 0;
+    m_enemyPath.clear();
+    m_enemyPathIndex = 0;
+    m_enemyStepTimer = 0.45f;
+}
+
+
+// Box-menu ancorata al player, come nel dungeon: cornice gialla,
+// opzioni testuali. Esci solo se sei all'uscita (fine bosco a nord,
+// o sud a bosco libero).
+std::vector<ForestEncounterState::ActionButton>
+ForestEncounterState::PlayerMenuOptions() const {
+    if (!m_playerMenuOpen) return {};
+    Player* player = m_game->GetPlayer();
+    Camera3DController* camera = m_game->GetCamera();
+    if (!player || !camera) return {};
+    const bool playerTurn = m_turnPhase == TurnPhase::PlayerTurn;
+    const Vector3 pp = player->GetPosition();
+    const bool atExit = std::fabs(pp.x) <= 1.5f &&
+        (pp.z <= -3.5f || (pp.z >= 3.5f && !HasLivingEnemies()));
+    struct Row { int id; bool enabled; std::string label; };
+    std::vector<Row> rows;
+    rows.push_back({ 3, true, lang::Get("dungeon.btn_inventory") });
+    rows.push_back({ 4, playerTurn && HasLivingEnemies(),
+                     lang::Get("dungeon.end_turn") });
+    if (atExit) rows.push_back({ 5, playerTurn, lang::Get("dungeon.btn_exit") });
+    const float bw = 210.0f, bh = 36.0f;
+    const Vector2 anchor = GetWorldToScreen(
+        { pp.x, pp.y + 1.9f, pp.z }, camera->GetCamera());
+    float x = anchor.x + 46.0f;
+    if (x + bw > GetScreenWidth() - 12.0f) x = anchor.x - 46.0f - bw;
+    float y = anchor.y - bh * static_cast<float>(rows.size()) * 0.5f;
+    y = std::clamp(y, 92.0f,
+                   GetScreenHeight() - 16.0f - bh * static_cast<float>(rows.size()));
+    std::vector<ActionButton> out;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        out.push_back({ { x, y + bh * static_cast<float>(i), bw, bh },
+                        rows[i].id, rows[i].enabled, rows[i].label });
+    return out;
+}
+
+// Box-menu sul nemico cliccato: nome/HP + tastino Attacca, come nel
+// dungeon. Solo il click su Attacca attacca (e apre la board dadi).
+std::vector<ForestEncounterState::ActionButton>
+ForestEncounterState::EnemyMenuOptions() const {
+    if (!m_enemyMenuMob || !m_enemyMenuMob->IsAlive()) return {};
+    Camera3DController* camera = m_game->GetCamera();
+    if (!camera) return {};
+    const Vector3 pp = m_enemyMenuMob->GetPosition();
+    const float bw = 210.0f, bh = 36.0f;
+    const Vector2 anchor = GetWorldToScreen(
+        { pp.x, pp.y + 1.9f, pp.z }, camera->GetCamera());
+    float x = anchor.x + 46.0f;
+    if (x + bw > GetScreenWidth() - 12.0f) x = anchor.x - 46.0f - bw;
+    float y = std::clamp(anchor.y - bh, 92.0f,
+                         GetScreenHeight() - 16.0f - bh * 2.0f);
+    const bool canAttack = m_turnPhase == TurnPhase::PlayerTurn && m_hasAction;
+    return {
+        { { x, y, bw, bh }, 0, false,
+          m_enemyMenuMob->GetName() + "  " +
+              std::to_string(std::max(0, m_enemyMenuMob->GetCurrentHP())) +
+              "/" + std::to_string(m_enemyMenuMob->GetMaxHP()) + " HP" },
+        { { x, y + bh, bw, bh }, 7, canAttack,
+          lang::Get("dungeon.btn_attack") },
+    };
+}
+
+void ForestEncounterState::RenderEnemies(const Camera3D& camera) {
+    // Stessa outline gialla del dungeon: hover o menu aperto.
+    const Ray ray = GetMouseRay(GetMousePosition(), camera);
+    for (auto& mob : m_game->GetForestEncounterMobs()) {
+        if (!mob || mob->IsDeathFinished()) continue;
+        mob->Render(camera);
+        mob->SetSelected(m_enemyMenuMob == mob.get());
+        mob->SetHovered(mob->IsAlive() &&
+                        GetRayCollisionBox(ray, mob->GetBounds()).hit);
+        mob->RenderOutline();
+    }
+    if (Player* player = m_game->GetPlayer()) {
+        const Vector3 pp = player->GetPosition();
+        const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                  { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+        if (m_playerMenuOpen || GetRayCollisionBox(ray, box).hit)
+            DrawBoundingBox(box, YELLOW);
+    }
 }
 
 void ForestEncounterState::Render() {
@@ -408,20 +659,38 @@ void ForestEncounterState::Render() {
     ui::theme::DrawTextCentered(font, lang::Get(HasLivingEnemies() ? "forest.banner" : "forest.banner_clear").c_str(),
         banner.x + banner.width * 0.5f, banner.y + 13.0f, 16.0f, ui::theme::kBone);
 
-    if (m_turnPhase == TurnPhase::PlayerTurn && HasLivingEnemies()) {
-        const Rectangle btn = EndTurnButtonRect();
-        const bool hover = CheckCollisionPointRec(GetMousePosition(), btn);
-        DrawRectangleRounded(btn, 0.12f, 6, hover ? Color{ 58, 42, 26, 240 } : Color{ 28, 22, 18, 230 });
-        DrawRectangleRoundedLines(btn, 0.12f, 6, ui::theme::kGoldBright);
-        ui::theme::DrawTextCentered(font, lang::Get("forest.end_turn").c_str(), btn.x + btn.width * 0.5f, btn.y + 12.0f, 17.0f, ui::theme::kGoldBright);
-    }
+    // Box-menu player e nemico: cornice gialla come nel dungeon,
+    // niente menu in basso.
+    auto drawMenu = [&](const std::vector<ActionButton>& options) {
+        if (options.empty()) return;
+        const Vector2 mouse = GetMousePosition();
+        const Rectangle box = { options.front().rect.x - 6.0f,
+                                options.front().rect.y - 6.0f,
+                                options.front().rect.width + 12.0f,
+                                options.back().rect.y + options.back().rect.height -
+                                    options.front().rect.y + 12.0f };
+        DrawRectangleRec(box, Color{ 14, 12, 14, 225 });
+        DrawRectangleLinesEx(box, 2.0f, YELLOW);
+        for (const ActionButton& b : options) {
+            const bool hover = b.enabled &&
+                CheckCollisionPointRec(mouse, b.rect);
+            if (hover) DrawRectangleLinesEx(b.rect, 1.5f, YELLOW);
+            ui::theme::DrawTextCentered(
+                font, b.label.c_str(),
+                b.rect.x + b.rect.width * 0.5f, b.rect.y + 8.0f, 18.0f,
+                b.id == 0 ? ui::theme::kGoldBright
+                : !b.enabled ? Color{ 122, 114, 104, 255 }
+                : hover ? ui::theme::kGoldBright : ui::theme::kBone);
+        }
+    };
+    drawMenu(PlayerMenuOptions());
+    drawMenu(EnemyMenuOptions());
 
     if (Camera3DController* camera = m_game->GetCamera()) {
         const Ray ray = GetMouseRay(GetMousePosition(), camera->GetCamera());
         for (auto& mob : m_game->GetForestEncounterMobs()) {
             if (!mob || !mob->IsAlive()) continue;
-            const RayCollision hit = GetRayCollisionBox(ray, mob->GetBounds());
-            mob->SetHovered(hit.hit);
+            mob->SetHovered(GetRayCollisionBox(ray, mob->GetBounds()).hit);
             mob->RenderOverlay(camera->GetCamera());
         }
     }
@@ -440,17 +709,11 @@ void ForestEncounterState::HandleInput() {
         return;
     }
 
-    if (IsKeyPressed(KEY_F) && m_hasAction && HasLivingEnemies()) {
-        if (Mob* nearest = NearestLivingEnemy()) {
-            AttackMob(nearest);
-        }
-        return;
-    }
-
     Player* player = m_game->GetPlayer();
     if ((core::KeyBindings::Pressed(core::KeyBindings::Action::Confirm) || IsKeyPressed(KEY_E)) && player) {
         const Vector3 pPos = player->GetPosition();
-        // E a nord: vai avanti. E a sud con nemici vivi: niente fuga.
+        // E a sud con nemici vivi: niente fuga indietro. A nord
+        // (fine del bosco) si esce tranquillamente sempre.
         if (std::fabs(pPos.x) <= 1.5f && pPos.z >= 3.5f && HasLivingEnemies()) {
             m_statusText = lang::Get("forest.no_flee");
             m_statusTimer = 2.5f;
@@ -458,28 +721,66 @@ void ForestEncounterState::HandleInput() {
         }
         if (std::fabs(pPos.x) <= 1.5f &&
             (pPos.z <= -3.5f || (pPos.z >= 3.5f && !HasLivingEnemies()))) {
-            m_game->ExitForestEncounter(pPos.z <= -3.5f);
+            m_game->ExitForestEncounter(false);
             return;
         }
     }
 
     if (!IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) return;
+    const Vector2 mouse = GetMousePosition();
 
-    if (HasLivingEnemies() && CheckCollisionPointRec(GetMousePosition(), EndTurnButtonRect())) {
-        BeginEnemyTurn();
+    // Menu nemico aperto: solo Attacca attacca, fuori chiude.
+    if (m_enemyMenuMob) {
+        for (const ActionButton& b : EnemyMenuOptions()) {
+            if (!CheckCollisionPointRec(mouse, b.rect)) continue;
+            if (b.id != 7 || !b.enabled) return; // resta aperto
+            Mob* target = m_enemyMenuMob;
+            m_enemyMenuMob = nullptr;
+            AttackMob(target);
+            return;
+        }
+        m_enemyMenuMob = nullptr;
+        return;
+    }
+    // Menu player aperto: voce spenta resta, fuori chiude senza muoversi.
+    if (m_playerMenuOpen) {
+        for (const ActionButton& b : PlayerMenuOptions()) {
+            if (!CheckCollisionPointRec(mouse, b.rect)) continue;
+            if (!b.enabled) return;
+            m_playerMenuOpen = false;
+            if (b.id == 3)
+                m_game->OpenOverlayState(std::make_unique<InventoryState>(m_game));
+            else if (b.id == 4)
+                BeginEnemyTurn();
+            else if (b.id == 5)
+                m_game->ExitForestEncounter(false);
+            return;
+        }
+        m_playerMenuOpen = false;
         return;
     }
 
     Camera3DController* camera = m_game->GetCamera();
     if (!camera) return;
+    const Ray ray = GetMouseRay(mouse, camera->GetCamera());
 
-    const Ray ray = GetMouseRay(GetMousePosition(), camera->GetCamera());
-
+    // Click sul player: stessa box gialla dei nemici, apre le opzioni.
+    if (Player* pl = m_game->GetPlayer()) {
+        const Vector3 pp = pl->GetPosition();
+        const BoundingBox box = { { pp.x - 0.4f, 0.0f, pp.z - 0.4f },
+                                  { pp.x + 0.4f, 1.8f, pp.z + 0.4f } };
+        if (GetRayCollisionBox(ray, box).hit) {
+            m_playerMenuOpen = true;
+            m_enemyMenuMob = nullptr;
+            return;
+        }
+    }
+    // Click sul nemico: apre la box con Attacca, non attacca diretto.
     for (auto& mob : m_game->GetForestEncounterMobs()) {
         if (!mob || !mob->IsAttackable()) continue;
-        const RayCollision hit = GetRayCollisionBox(ray, mob->GetBounds());
-        if (hit.hit) {
-            AttackMob(mob.get());
+        if (GetRayCollisionBox(ray, mob->GetBounds()).hit) {
+            m_enemyMenuMob = mob.get();
+            m_playerMenuOpen = false;
             return;
         }
     }

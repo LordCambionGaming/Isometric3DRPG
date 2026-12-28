@@ -136,6 +136,11 @@ private:
     void HandleInput();
     void FinishSessionLoading();
     void RefreshNavigationBounds(); // villaggi + basi delle torri
+    // Encounter foresta densa: conta gli alberi veri intorno al player,
+    // apre la prova di Percezione sulla board e ne applica l'esito.
+    int CountTreesAround(Vector3 pos) const;
+    void StartForestPerceptionCheck();
+    void ProcessForestCheckOutcome();
 
     bool m_isRunning;
     bool m_debugMode;
@@ -198,7 +203,15 @@ private:
     int m_activeBuilding = -1;
     int m_pendingBuildingIndex = -1;
     float m_doorTransitionTimer = 0.0f;
-    float m_forestEncounterCooldown = 0.0f;
+    float m_forestEncounterCooldown = 0.0f;      // secondi prima del prossimo encounter
+    float m_forestEncounterStepCooldown = 0.0f;  // metri da percorrere prima del prossimo
+    int m_forestLastTileX = 0;                   // ultima casella controllata per l'encounter
+    int m_forestLastTileZ = 0;
+    bool m_forestTileReady = false;
+    bool m_forestCheckPending = false;           // esito Percezione da applicare
+    bool m_forestCheckRolled = false;
+    int m_forestCheckValue = 0;
+    int m_forestCheckMod = 0;
     bool m_inForestEncounter = false;
     Vector3 m_forestEntryDir{ 0.0f, 0.0f, -1.0f };
     std::vector<std::unique_ptr<Mob>> m_forestMobs;

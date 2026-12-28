@@ -113,6 +113,20 @@ static void SyncVillageRoadData(World* world, Village* village) {
     world->SetVillageGates(gates);
 }
 
+// Encounter nella foresta densa (regole di lordcambion, 2026-12-28).
+// Numeri da tarare qui, in un posto solo:
+// - raggio e soglia: quanti alberi veri nelle caselle intorno al
+//   player fanno "foresta densa" (il bioma da solo non basta);
+// - probabilita' a ogni casella densa nuova in cui entri;
+// - CD della prova di Percezione (Saggezza) per evitarlo;
+// - cooldown dopo encounter o tiro riuscito: secondi E metri.
+constexpr int kForestTreeRadius = 2;        // caselle intorno: area 5x5
+constexpr int kForestDenseTreeCount = 4;    // alberi veri minimi in quell'area
+constexpr int kForestEncounterChance = 15;  // percentuale per casella densa nuova
+constexpr int kForestPerceptionDc = 12;     // CD Percezione per accorgersi del pericolo
+constexpr float kForestCooldownSeconds = 30.0f;
+constexpr float kForestCooldownMetres = 30.0f;
+
 
 
 
@@ -430,6 +444,9 @@ void Game::Shutdown() {
     m_chickenSpawnTimer = 4.0f;
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
+    m_forestEncounterStepCooldown = 0.0f;
+    m_forestTileReady = false;
+    m_forestCheckPending = false;
     m_inForestEncounter = false;
     m_dungeonProgress.clear();
     m_towers.clear();
@@ -1291,6 +1308,74 @@ void Game::ExitVillageBuilding() {
 
 }
 
+// Conta gli alberi veri (tile con vegetazione generata) nelle caselle
+// intorno al player. IsTreeAt legge i chunk reali: niente bioma generico.
+int Game::CountTreesAround(Vector3 pos) const {
+    if (!m_world) return 0;
+    const int centerX = static_cast<int>(std::floor(pos.x));
+    const int centerZ = static_cast<int>(std::floor(pos.z));
+    int count = 0;
+    for (int dz = -kForestTreeRadius; dz <= kForestTreeRadius; ++dz) {
+        for (int dx = -kForestTreeRadius; dx <= kForestTreeRadius; ++dx) {
+            if (dx == 0 && dz == 0) continue; // la casella del player non conta
+            if (m_world->IsTreeAt(centerX + dx + 0.5f, centerZ + dz + 0.5f)) ++count;
+        }
+    }
+    return count;
+}
+
+// Pericolo in agguato: prima dell'encounter il giocatore lancia lui
+// la prova di Percezione (Saggezza) sulla board gotica, mai automatica.
+// L'esito si applica in ProcessForestCheckOutcome il frame dopo la
+// chiusura della board, come le prove del dungeon.
+void Game::StartForestPerceptionCheck() {
+    if (!m_player || m_suspendedState) return;
+    m_forestCheckMod = m_player->GetCharacter().Modifier(core::Ability::Wis);
+    m_forestCheckRolled = false;
+    m_forestCheckValue = 0;
+    m_forestCheckPending = true;
+    const int mod = m_forestCheckMod;
+    DiceRollOptions options;
+    options.resumeSuspendedOnFinish = true;
+    options.checkTitle = lang::Get("forest.check_perception");
+    options.summary = [mod](const std::vector<int>& dice) {
+        const int roll = dice.empty() ? 0 : dice[0];
+        const int total = roll + mod;
+        return std::to_string(roll) + (mod >= 0 ? "+" : "") +
+               std::to_string(mod) + "=" + std::to_string(total) +
+               lang::Get("dungeon.vs_dc") + std::to_string(kForestPerceptionDc) + ": " +
+               lang::Get(total >= kForestPerceptionDc ? "dungeon.check_ok" : "dungeon.check_fail");
+    };
+    options.onCheckFinish = [this](bool rolled, int value) {
+        m_forestCheckRolled = rolled;
+        m_forestCheckValue = value;
+    };
+    OpenOverlayState(std::make_unique<DiceRollState>(
+        this, core::DiceExpr{ 1, 20 }, std::move(options)));
+}
+
+void Game::ProcessForestCheckOutcome() {
+    if (!m_forestCheckPending) return;
+    if (!m_gameState || m_gameState->GetType() != GameStateType::Playing) return;
+    if (!m_forestCheckRolled) {
+        // Board chiusa senza lanciare: la prova si lancia, si riapre.
+        StartForestPerceptionCheck();
+        return;
+    }
+    m_forestCheckPending = false;
+    const int total = m_forestCheckValue + m_forestCheckMod;
+    if (total >= kForestPerceptionDc) {
+        // Ti sei accorto del pericolo e lo hai evitato: niente
+        // combattimento, ma parte il cooldown come dopo un encounter.
+        m_forestEncounterCooldown = kForestCooldownSeconds;
+        m_forestEncounterStepCooldown = kForestCooldownMetres;
+        m_toastText = lang::Get("forest.perception_avoided");
+        m_toastTimer = 4.0f;
+        return;
+    }
+    EnterForestEncounter();
+}
+
 void Game::EnterForestEncounter() {
     if (!m_player || !m_world) return;
     if (m_gameState && m_gameState->GetType() != GameStateType::Playing) return;
@@ -1319,9 +1404,9 @@ void Game::EnterForestEncounter() {
     const int roll = core::RollDie(3);
     if (roll == 1) {
         m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_wolf"), Vector3{ -1.5f, 0.0f, -1.5f }, 10, 11));
-        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_wolf"), Vector3{  1.8f, 0.0f, -2.2f }, 10, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_wolf"), Vector3{  1.5f, 0.0f, -2.5f }, 10, 11));
     } else if (roll == 2) {
-        auto bandit = std::make_unique<Enemy>(lang::Get("mob.forest_bandit"), Vector3{ 0.5f, 0.0f, -2.0f }, 16, 12);
+        auto bandit = std::make_unique<Enemy>(lang::Get("mob.forest_bandit"), Vector3{ 0.5f, 0.0f, -2.5f }, 16, 12);
         if (m_assetManager) {
             Shader lighting{};
             const Shader* lightingPtr = nullptr;
@@ -1334,10 +1419,10 @@ void Game::EnterForestEncounter() {
         }
         m_forestMobs.push_back(std::move(bandit));
     } else {
-        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_boar"), Vector3{ -1.2f, 0.0f, -1.8f }, 12, 11));
+        m_forestMobs.push_back(std::make_unique<Animal>(lang::Get("mob.wild_boar"), Vector3{ -1.5f, 0.0f, -1.5f }, 12, 11));
     }
 
-    m_player->StopMovement({ 0.0f, 0.0f, 3.8f });
+    m_player->StopMovement({ 0.5f, 0.0f, 3.5f }); // centro casella
     m_interactionMenu.Close();
     m_inForestEncounter = true;
     SetState(std::make_unique<ForestEncounterState>(this));
@@ -1345,47 +1430,18 @@ void Game::EnterForestEncounter() {
 
 void Game::ExitForestEncounter(bool forwardShortcut) {
     if (m_gameState && m_gameState->GetType() != GameStateType::ForestEncounter) return;
+    (void)forwardShortcut; // niente scorciatoia: si torna dove si era
 
     m_inForestEncounter = false;
     m_forestMobs.clear();
-    m_forestEncounterCooldown = 6.0f;
+    // Cooldown vero: secondi e metri prima del prossimo encounter,
+    // cosi' non riparte al passo successivo nella stessa foresta.
+    m_forestEncounterCooldown = kForestCooldownSeconds;
+    m_forestEncounterStepCooldown = kForestCooldownMetres;
 
-    Vector3 exitPos = m_exteriorPosition;
-    if (m_world) {
-        const float baseX = forwardShortcut ? (m_exteriorPosition.x + m_forestEntryDir.x * 10.0f) : m_exteriorPosition.x;
-        const float baseZ = forwardShortcut ? (m_exteriorPosition.z + m_forestEntryDir.z * 10.0f) : m_exteriorPosition.z;
-        const int centerTX = static_cast<int>(std::floor(baseX));
-        const int centerTZ = static_cast<int>(std::floor(baseZ));
-        const std::vector<Rectangle> villageBounds = m_village ? m_village->RoadExclusionBounds() : std::vector<Rectangle>{};
-
-        auto isSafeExitTile = [&](int tx, int tz) -> bool {
-            const float wx = tx + 0.5f;
-            const float wz = tz + 0.5f;
-            if (m_world->IsWaterAt(wx, wz) || m_world->IsTreeAt(wx, wz) || m_world->IsRockAt(wx, wz)) return false;
-            for (const Rectangle& r : villageBounds) {
-                if (CheckCollisionPointRec({ wx, wz }, r)) return false;
-            }
-            return true;
-        };
-
-        bool foundSafe = false;
-        for (int radius = 0; radius <= 8 && !foundSafe; ++radius) {
-            for (int dz = -radius; dz <= radius && !foundSafe; ++dz) {
-                for (int dx = -radius; dx <= radius && !foundSafe; ++dx) {
-                    if (std::abs(dx) != radius && std::abs(dz) != radius) continue;
-                    const int tx = centerTX + dx;
-                    const int tz = centerTZ + dz;
-                    if (isSafeExitTile(tx, tz)) {
-                        const float wx = tx + 0.5f;
-                        const float wz = tz + 0.5f;
-                        exitPos = { wx, m_world->GetHeightAt(wx, wz), wz };
-                        foundSafe = true;
-                    }
-                }
-            }
-        }
-    }
-
+    // Esattamente nel posto dov'era prima dell'encounter: niente
+    // teletrasporto avanti. Da li' puo' avanzare a suo rischio.
+    const Vector3 exitPos = m_exteriorPosition;
     if (m_player) m_player->StopMovement(exitPos);
     if (m_world) m_world->SetPlayerPosition(exitPos);
     if (m_camera) {
@@ -2429,6 +2485,9 @@ void Game::ResetGameSession() {
     m_chickenSpawnRng = worldseed::RandomValue();
     m_forestMobs.clear();
     m_forestEncounterCooldown = 0.0f;
+    m_forestEncounterStepCooldown = 0.0f;
+    m_forestTileReady = false;
+    m_forestCheckPending = false;
     m_inForestEncounter = false;
     m_dungeonProgress.clear();
     m_towers.clear();
@@ -2548,26 +2607,51 @@ void Game::Update(float deltaTime) {
             m_exploreReady = true;
         }
 
+        // Encounter: solo dentro la foresta densa vera (alberi nelle
+        // caselle intorno), controllato quando entri in una casella
+        // nuova, non a ogni frame nel bioma Foresta come prima: era
+        // quello il bug, encounter continuo a ogni passo.
+        ProcessForestCheckOutcome();
         if (m_forestEncounterCooldown > 0.0f) {
             m_forestEncounterCooldown = std::max(0.0f, m_forestEncounterCooldown - deltaTime);
-        } else if (m_world && m_gameState && m_gameState->GetType() == GameStateType::Playing && m_player->IsMoving()) {
+        }
+        {
             const Vector3 pPos = m_player->GetPosition();
             const int tx = static_cast<int>(std::floor(pPos.x));
             const int tz = static_cast<int>(std::floor(pPos.z));
-            float flatH = 0.0f;
-            const bool inVillage = m_world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
-            const bool onRoad = m_world->IsRoadTile(tx, tz);
-            bool nearTower = false;
-            for (const auto& [id, tower] : m_towers) {
-                const float tdx = pPos.x - tower.position.x, tdz = pPos.z - tower.position.z;
-                if (tdx * tdx + tdz * tdz < 9.0f * 9.0f) nearTower = true;
-            }
-            if (!nearTower && !inVillage && !onRoad && m_world->GetBiomeAt(pPos.x, pPos.z) == static_cast<int>(BiomeType::Forest)) {
-                EnterForestEncounter();
-                return;
+            const bool newTile = !m_forestTileReady || tx != m_forestLastTileX || tz != m_forestLastTileZ;
+            if (newTile) {
+                if (m_forestTileReady && m_forestEncounterStepCooldown > 0.0f) {
+                    const float dx = static_cast<float>(tx - m_forestLastTileX);
+                    const float dz = static_cast<float>(tz - m_forestLastTileZ);
+                    m_forestEncounterStepCooldown =
+                        std::max(0.0f, m_forestEncounterStepCooldown - std::sqrt(dx * dx + dz * dz));
+                }
+                m_forestLastTileX = tx;
+                m_forestLastTileZ = tz;
+                m_forestTileReady = true;
+                if (m_forestEncounterCooldown <= 0.0f &&
+                    m_forestEncounterStepCooldown <= 0.0f &&
+                    !m_forestCheckPending && m_world && m_gameState &&
+                    m_gameState->GetType() == GameStateType::Playing &&
+                    m_player->IsMoving()) {
+                    float flatH = 0.0f;
+                    const bool inVillage = m_world->GetFlattenedHeight(tx + 0.5f, tz + 0.5f, flatH);
+                    const bool onRoad = m_world->IsRoadTile(tx, tz);
+                    bool nearTower = false;
+                    for (const auto& [id, tower] : m_towers) {
+                        const float tdx = pPos.x - tower.position.x, tdz = pPos.z - tower.position.z;
+                        if (tdx * tdx + tdz * tdz < 9.0f * 9.0f) nearTower = true;
+                    }
+                    if (!nearTower && !inVillage && !onRoad &&
+                        CountTreesAround(pPos) >= kForestDenseTreeCount &&
+                        core::RollDie(100) <= kForestEncounterChance) {
+                        StartForestPerceptionCheck();
+                        return;
+                    }
+                }
             }
         }
-
     }
 
 
@@ -2883,9 +2967,11 @@ void Game::Render() {
             const Ray hoverRay = GetMouseRay(GetMousePosition(), camera);
             ForestEncounterState::RenderClearing(this, camera.position, playerPosition, hoverRay);
             if (m_player) m_player->Render();
-            for (const auto& mob : m_forestMobs) {
-                if (mob && mob->IsAlive()) mob->Render(camera);
-            }
+            if (auto* forestState = dynamic_cast<ForestEncounterState*>(m_gameState.get()))
+                forestState->RenderEnemies(camera);
+            else
+                for (const auto& mob : m_forestMobs)
+                    if (mob && mob->IsAlive()) mob->Render(camera);
             if (m_player) m_player->RefreshPose();
 
         } else if (interiorVisible) {
