@@ -5,14 +5,43 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <cstdint>
+#include <cstring>
 #include <utility>
+#include <vector>
 
 namespace core {
 namespace {
 
 using Json = nlohmann::json;
-constexpr const char* kSavePath = "saves/quick_save.json";
+// Nuovo formato .ws (World Save): binario compattato, tipo Minecraft.
+// Il vecchio quick_save.json resta leggibile e fa da riserva: al primo
+// salvataggio il gioco scrive il .ws e non tocca piu' il .json.
+constexpr const char* kSavePath = "saves/quick_save.ws";
+constexpr const char* kSaveTmpPath = "saves/quick_save.ws.tmp";
+constexpr const char* kLegacySavePath = "saves/quick_save.json";
 constexpr int kSaveVersion = 7; // v7: fazioni, foresta elfica, culto, alba finale
+// Intestazione .ws (20 byte): magic "CDWS", versione formato, dimensione
+// dei dati non compressi, dimensione compressa, CRC32 dei dati originali.
+// Dopo l'intestazione ci sono i dati CBOR compressi con DEFLATE (raylib).
+constexpr char kWsMagic[4] = { 'C', 'D', 'W', 'S' };
+constexpr std::uint32_t kWsFormatVersion = 1;
+constexpr std::size_t kWsHeaderSize = 20;
+constexpr std::uint32_t kWsMaxRawSize = 64u * 1024u * 1024u; // tetto anti file assurdi
+
+void AppendU32(std::vector<unsigned char>& out, std::uint32_t value) {
+    out.push_back(static_cast<unsigned char>(value & 0xFFu));
+    out.push_back(static_cast<unsigned char>((value >> 8) & 0xFFu));
+    out.push_back(static_cast<unsigned char>((value >> 16) & 0xFFu));
+    out.push_back(static_cast<unsigned char>((value >> 24) & 0xFFu));
+}
+
+std::uint32_t ReadU32(const unsigned char* bytes) {
+    return static_cast<std::uint32_t>(bytes[0]) |
+           (static_cast<std::uint32_t>(bytes[1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[3]) << 24);
+}
 
 Json WritePosition(Vector3 position) {
     return Json{ { "x", position.x }, { "y", position.y }, { "z", position.z } };
@@ -149,87 +178,81 @@ bool ReadCharacter(const Json& value, Character& character) {
 }
 
 bool SaveGame::Exists() {
-    return std::filesystem::exists(kSavePath);
+    return std::filesystem::exists(kSavePath) ||
+           std::filesystem::exists(kLegacySavePath);
 }
 
-bool SaveGame::Write(const SaveGameData& data) {
-    try {
-        std::filesystem::create_directories(std::filesystem::path(kSavePath).parent_path());
-        Json dungeon = Json::array();
-        for (const auto& [towerId, progress] : data.dungeon) {
-            dungeon.push_back({
-                { "region_x", progress.regionX },
-                { "region_z", progress.regionZ },
-                { "tier", progress.tier },
-                { "visited", progress.visited },
-                { "defeated_mask", progress.defeatedMask },
-                { "gate_open", progress.gateOpen },
-                { "crypt_looted", progress.cryptLooted },
-                { "ritual_looted", progress.ritualLooted },
-                { "floor3_looted", progress.floor3Looted },
-                { "floors_layout", 1 },
-                { "altar_looted", progress.altarLooted },
-                { "sword_taken", progress.swordTaken },
-                { "boss_defeated", progress.bossDefeated },
-                { "collapsed", progress.collapsed },
-                { "traps_revealed", progress.trapsRevealedMask },
-                { "traps_sprung", progress.trapsSprungMask }
-            });
-        }
-        Json root = {
-            { "version", kSaveVersion },
-            { "player_position", WritePosition(data.playerPosition) },
-            { "time_of_day", data.timeOfDay },
-            { "world_seed", { { "text", data.worldSeedText }, { "value", data.worldSeedValue } } },
-            { "character", WriteCharacter(data.character) },
-            { "quests", {
-                { "village_letter", static_cast<int>(data.quests.villageLetter) },
-                { "completed_count", data.quests.completedCount },
-                { "story", {
-                    { "chapter", data.quests.story.chapter },
-                    { "step", static_cast<int>(data.quests.story.step) },
-                    { "clues", data.quests.story.clues },
-                    { "portal_open", data.quests.story.portalOpen },
-                    { "player_faction", data.quests.story.playerFaction },
-                    { "elves_met", data.quests.story.elvesMet },
-                    { "cult_defeated", data.quests.story.cultDefeated },
-                    { "sun_restored", data.quests.story.sunRestored },
-                    { "ending_seen", data.quests.story.endingSeen }
-                } },
-                { "current", {
-                    { "active", data.quests.current.active },
-                    { "kind", static_cast<int>(data.quests.current.kind) },
-                    { "cargo", data.quests.current.cargoKind },
-                    { "origin_x", data.quests.current.originX },
-                    { "origin_z", data.quests.current.originZ },
-                    { "dest_x", data.quests.current.destX },
-                    { "dest_z", data.quests.current.destZ },
-                    { "reward_gold", data.quests.current.rewardGold },
-                    { "reward_xp", data.quests.current.rewardXp },
-                    { "serial", data.quests.current.serial }
-                } }
-            } },
-            { "dungeon", dungeon },
-            { "test_mob", data.hasTestMob ? Json{
-                { "position", WritePosition(data.testMobPosition) },
-                { "hp", data.testMobCurrentHP },
-                { "max_hp", data.testMobMaxHP }
-            } : Json(nullptr) }
-        };
-        std::ofstream file(kSavePath, std::ios::trunc);
-        if (!file) return false;
-        file << root.dump(2);
-        return file.good();
-    } catch (const std::exception&) {
-        return false;
+// Costruisce il documento dei dati: stessa struttura del vecchio JSON,
+// cosi' versioni e migrazioni esistenti valgono anche per il .ws.
+static Json BuildJson(const SaveGameData& data) {
+    Json dungeon = Json::array();
+    for (const auto& [towerId, progress] : data.dungeon) {
+        dungeon.push_back({
+            { "region_x", progress.regionX },
+            { "region_z", progress.regionZ },
+            { "tier", progress.tier },
+            { "visited", progress.visited },
+            { "defeated_mask", progress.defeatedMask },
+            { "gate_open", progress.gateOpen },
+            { "crypt_looted", progress.cryptLooted },
+            { "ritual_looted", progress.ritualLooted },
+            { "floor3_looted", progress.floor3Looted },
+            { "floors_layout", 1 },
+            { "altar_looted", progress.altarLooted },
+            { "sword_taken", progress.swordTaken },
+            { "boss_defeated", progress.bossDefeated },
+            { "collapsed", progress.collapsed },
+            { "traps_revealed", progress.trapsRevealedMask },
+            { "traps_sprung", progress.trapsSprungMask }
+        });
     }
+    Json root = {
+        { "version", kSaveVersion },
+        { "player_position", WritePosition(data.playerPosition) },
+        { "time_of_day", data.timeOfDay },
+        { "world_seed", { { "text", data.worldSeedText }, { "value", data.worldSeedValue } } },
+        { "character", WriteCharacter(data.character) },
+        { "quests", {
+            { "village_letter", static_cast<int>(data.quests.villageLetter) },
+            { "completed_count", data.quests.completedCount },
+            { "story", {
+                { "chapter", data.quests.story.chapter },
+                { "step", static_cast<int>(data.quests.story.step) },
+                { "clues", data.quests.story.clues },
+                { "portal_open", data.quests.story.portalOpen },
+                { "player_faction", data.quests.story.playerFaction },
+                { "elves_met", data.quests.story.elvesMet },
+                { "cult_defeated", data.quests.story.cultDefeated },
+                { "sun_restored", data.quests.story.sunRestored },
+                { "ending_seen", data.quests.story.endingSeen }
+            } },
+            { "current", {
+                { "active", data.quests.current.active },
+                { "kind", static_cast<int>(data.quests.current.kind) },
+                { "cargo", data.quests.current.cargoKind },
+                { "origin_x", data.quests.current.originX },
+                { "origin_z", data.quests.current.originZ },
+                { "dest_x", data.quests.current.destX },
+                { "dest_z", data.quests.current.destZ },
+                { "reward_gold", data.quests.current.rewardGold },
+                { "reward_xp", data.quests.current.rewardXp },
+                { "serial", data.quests.current.serial }
+            } }
+        } },
+        { "dungeon", dungeon },
+        { "test_mob", data.hasTestMob ? Json{
+            { "position", WritePosition(data.testMobPosition) },
+            { "hp", data.testMobCurrentHP },
+            { "max_hp", data.testMobMaxHP }
+        } : Json(nullptr) }
+    };
+    return root;
 }
 
-bool SaveGame::Read(SaveGameData& data) {
+// Interpreta il documento (da .ws o dal vecchio .json) con tutte le
+// validazioni e migrazioni di versione gia' esistenti.
+static bool ParseJson(const Json& root, SaveGameData& data) {
     try {
-        std::ifstream file(kSavePath);
-        if (!file) return false;
-        const Json root = Json::parse(file);
         if (!root.is_object()) return false;
         const int version = root.at("version").get<int>();
         if (version < 1 || version > kSaveVersion) return false;
@@ -360,6 +383,116 @@ bool SaveGame::Read(SaveGameData& data) {
         }
         data = std::move(loaded);
         return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Legge un file .ws controllando intestazione, dimensioni e CRC32.
+// Qualsiasi problema (file troncato, corrotto, formato sconosciuto)
+// restituisce false senza crash: chi chiama puo' ripiegare sul .json.
+static bool ReadWsFile(const char* path, SaveGameData& data) {
+    try {
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file) return false;
+        const std::streamsize size = file.tellg();
+        if (size < static_cast<std::streamsize>(kWsHeaderSize) ||
+            size > static_cast<std::streamsize>(kWsMaxRawSize)) return false;
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
+        if (std::memcmp(bytes.data(), kWsMagic, 4) != 0) return false;
+        if (ReadU32(bytes.data() + 4) != kWsFormatVersion) return false;
+        const std::uint32_t rawSize = ReadU32(bytes.data() + 8);
+        const std::uint32_t compSize = ReadU32(bytes.data() + 12);
+        const std::uint32_t crc = ReadU32(bytes.data() + 16);
+        if (rawSize == 0 || rawSize > kWsMaxRawSize) return false;
+        if (compSize != bytes.size() - kWsHeaderSize) return false;
+        int outSize = 0;
+        unsigned char* raw = DecompressData(bytes.data() + kWsHeaderSize,
+                                            static_cast<int>(compSize), &outSize);
+        if (!raw) return false;
+        const bool ok = outSize == static_cast<int>(rawSize) &&
+                        ComputeCRC32(raw, outSize) == crc;
+        bool parsed = false;
+        if (ok) {
+            const std::vector<std::uint8_t> rawBytes(raw, raw + outSize);
+            parsed = ParseJson(Json::from_cbor(rawBytes), data);
+        }
+        MemFree(raw);
+        if (!parsed)
+            TraceLog(LOG_WARNING, "Save .ws illeggibile o corrotto: %s", path);
+        return parsed;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+
+// Scrive il file .ws: CBOR compattato + compressione DEFLATE di raylib.
+// Scrittura su file temporaneo, verifica rileggendolo, poi rinomina:
+// un salvataggio interrotto non rovina mai il save buono precedente.
+static bool WriteWs(const SaveGameData& data) {
+    try {
+        const std::vector<std::uint8_t> raw = Json::to_cbor(BuildJson(data));
+        if (raw.empty() || raw.size() > kWsMaxRawSize) return false;
+        int compSize = 0;
+        unsigned char* comp = CompressData(raw.data(), static_cast<int>(raw.size()), &compSize);
+        if (!comp || compSize <= 0) {
+            if (comp) MemFree(comp);
+            return false;
+        }
+        std::vector<unsigned char> fileBytes;
+        fileBytes.insert(fileBytes.end(), kWsMagic, kWsMagic + 4);
+        AppendU32(fileBytes, kWsFormatVersion);
+        AppendU32(fileBytes, static_cast<std::uint32_t>(raw.size()));
+        AppendU32(fileBytes, static_cast<std::uint32_t>(compSize));
+        AppendU32(fileBytes, ComputeCRC32(const_cast<unsigned char*>(raw.data()),
+                                          static_cast<int>(raw.size())));
+        fileBytes.insert(fileBytes.end(), comp, comp + compSize);
+        MemFree(comp);
+
+        std::filesystem::create_directories(std::filesystem::path(kSavePath).parent_path());
+        {
+            std::ofstream tmp(kSaveTmpPath, std::ios::binary | std::ios::trunc);
+            if (!tmp) return false;
+            tmp.write(reinterpret_cast<const char*>(fileBytes.data()),
+                      static_cast<std::streamsize>(fileBytes.size()));
+            tmp.flush();
+            if (!tmp.good()) return false;
+        }
+        // Verifica: il temporaneo deve rileggersi e interpretarsi bene
+        // prima di sostituire il save vero.
+        SaveGameData probe;
+        if (!ReadWsFile(kSaveTmpPath, probe)) {
+            std::error_code ec;
+            std::filesystem::remove(kSaveTmpPath, ec);
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::rename(kSaveTmpPath, kSavePath, ec);
+        if (ec) {
+            std::filesystem::remove(kSaveTmpPath, ec);
+            return false;
+        }
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool SaveGame::Write(const SaveGameData& data) {
+    return WriteWs(data);
+}
+
+bool SaveGame::Read(SaveGameData& data) {
+    // Prima il .ws nuovo; se manca o e' illeggibile, il vecchio .json.
+    if (std::filesystem::exists(kSavePath) && ReadWsFile(kSavePath, data))
+        return true;
+    try {
+        std::ifstream file(kLegacySavePath);
+        if (!file) return false;
+        return ParseJson(Json::parse(file), data);
     } catch (const std::exception&) {
         return false;
     }
