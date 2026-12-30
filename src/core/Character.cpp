@@ -109,6 +109,8 @@ bool Character::CanEquip(ItemId id, EquipSlot slot) const {
     bool slotMatch = false;
     if (def->validSlot == EquipSlot::AnyHand) {
         slotMatch = (slot == EquipSlot::RightHand || slot == EquipSlot::LeftHand);
+    } else if (def->validSlot == EquipSlot::Ring) {
+        slotMatch = (slot == EquipSlot::Ring1 || slot == EquipSlot::Ring2);
     } else {
         slotMatch = (def->validSlot == slot);
     }
@@ -211,6 +213,30 @@ bool Character::RemoveQuiverArrow() {
     if (QuiverArrowCount() <= 0) return false;
     if (--equipment.quiver.count == 0) equipment.quiver = ItemStack{ kNoItem, 0 };
     return true;
+}
+
+} // namespace core
+namespace core {
+
+bool Character::StealthDisadvantage() const {
+    const ItemDef* body = GetItem(equipment.body);
+    return body && body->stealthDisadvantage;
+}
+
+float Character::TotalWeightKg() const {
+    float total = 0.0f;
+    for (const ItemStack& stack : inventory) {
+        const ItemDef* def = GetItem(stack.id);
+        if (def) total += def->weightKg * static_cast<float>(stack.count);
+    }
+    for (ItemId id : {equipment.head, equipment.body, equipment.legs, equipment.feet,
+                      equipment.rightHand, equipment.leftHand, equipment.gloves,
+                      equipment.cloak, equipment.amulet, equipment.ring1,
+                      equipment.ring2, equipment.quiver.id}) {
+        const ItemDef* def = GetItem(id);
+        if (def) total += def->weightKg;
+    }
+    return total;
 }
 
 } // namespace core

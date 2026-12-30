@@ -19,18 +19,27 @@ struct Offer {
     int price;
 };
 
-constexpr std::array<Offer, 5> kSmithOffers = {{
+// Il fabbro vende armi e le prime armature: cuoio e scudo si comprano
+// subito con l'oro iniziale (35), il resto e' un obiettivo da risparmio.
+// Le armature forti/magiche stanno nelle torri, non in negozio.
+constexpr std::array<Offer, 10> kSmithOffers = {{
     { core::items::Dagger, 1, 8 },
     { core::items::Shortsword, 1, 18 },
     { core::items::Longsword, 1, 35 },
-    { core::items::Greatsword, 1, 55 },
-    { core::items::Bow, 1, 30 }
+    { core::items::Bow, 1, 30 },
+    { core::items::PaddedArmor, 1, 12 },
+    { core::items::LeatherArmor, 1, 25 },
+    { core::items::Shield, 1, 20 },
+    { core::items::IronHelmet, 1, 30 },
+    { core::items::RingMail, 1, 70 },
+    { core::items::StuddedLeather, 1, 90 }
 }};
 
-constexpr std::array<Offer, 3> kInnOffers = {{
+constexpr std::array<Offer, 4> kInnOffers = {{
     { core::items::Arrow, 10, 3 },
     { core::items::Quiver, 1, 8 },
-    { core::items::Dagger, 1, 12 }
+    { core::items::Dagger, 1, 12 },
+    { core::items::WoolCloak, 1, 15 }
 }};
 
 bool IsMerchant(VillageNpcRole role) {
@@ -82,7 +91,13 @@ std::vector<VillageInteractionState::Choice> VillageInteractionState::Choices() 
         const auto addOffer = [&](const Offer& offer) {
             const core::ItemDef* item = core::GetItem(offer.item);
             if (!item) return;
-            const std::string detail = std::to_string(offer.price) + " " + lang::Get("currency.gold");
+            std::string detail = std::to_string(offer.price) + " " + lang::Get("currency.gold");
+            if (item->armorClass > 0)
+                detail = lang::Get("inventory.ac_short") + " " +
+                         std::to_string(item->armorClass + item->armorBonus) + "  ·  " + detail;
+            else if (item->armorBonus != 0)
+                detail = "+" + std::to_string(item->armorBonus) + " " +
+                         lang::Get("inventory.ac_short") + "  ·  " + detail;
             choices.push_back({ { lang::ItemName(item->key) + " x" + std::to_string(offer.count), detail },
                                 Action::Buy, static_cast<int>(&offer - (m_npc.role == VillageNpcRole::Blacksmith
                                     ? kSmithOffers.data() : kInnOffers.data())) });

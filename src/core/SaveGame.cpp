@@ -20,7 +20,7 @@ using Json = nlohmann::json;
 constexpr const char* kSavePath = "saves/quick_save.ws";
 constexpr const char* kSaveTmpPath = "saves/quick_save.ws.tmp";
 constexpr const char* kLegacySavePath = "saves/quick_save.json";
-constexpr int kSaveVersion = 7; // v7: fazioni, foresta elfica, culto, alba finale
+constexpr int kSaveVersion = 8; // v8: slot guanti/mantello/amuleto/anelli (v7 e prima caricano, slot nuovi vuoti)
 // Intestazione .ws (20 byte): magic "CDWS", versione formato, dimensione
 // dei dati non compressi, dimensione compressa, CRC32 dei dati originali.
 // Dopo l'intestazione ci sono i dati CBOR compressi con DEFLATE (raylib).
@@ -83,6 +83,9 @@ Json WriteCharacter(const Character& character) {
             { "head", equipment.head }, { "body", equipment.body },
             { "legs", equipment.legs }, { "feet", equipment.feet },
             { "right_hand", equipment.rightHand }, { "left_hand", equipment.leftHand },
+            { "gloves", equipment.gloves }, { "cloak", equipment.cloak },
+            { "amulet", equipment.amulet }, { "ring1", equipment.ring1 },
+            { "ring2", equipment.ring2 },
             { "quiver_id", equipment.quiver.id }, { "quiver_count", equipment.quiver.count }
         } },
         { "vitals", {
@@ -150,11 +153,20 @@ bool ReadCharacter(const Json& value, Character& character) {
     restoredEquipment.feet = equipment.at("feet").get<int>();
     restoredEquipment.rightHand = equipment.at("right_hand").get<int>();
     restoredEquipment.leftHand = equipment.at("left_hand").get<int>();
+    // Slot nuovi v8: nei salvataggi vecchi mancano e restano vuoti.
+    restoredEquipment.gloves = equipment.value("gloves", kNoItem);
+    restoredEquipment.cloak = equipment.value("cloak", kNoItem);
+    restoredEquipment.amulet = equipment.value("amulet", kNoItem);
+    restoredEquipment.ring1 = equipment.value("ring1", kNoItem);
+    restoredEquipment.ring2 = equipment.value("ring2", kNoItem);
     restoredEquipment.quiver.id = equipment.at("quiver_id").get<int>();
     restoredEquipment.quiver.count = equipment.at("quiver_count").get<int>();
     if (!IsValidItem(restoredEquipment.head) || !IsValidItem(restoredEquipment.body) ||
         !IsValidItem(restoredEquipment.legs) || !IsValidItem(restoredEquipment.feet) ||
         !IsValidItem(restoredEquipment.rightHand) || !IsValidItem(restoredEquipment.leftHand) ||
+        !IsValidItem(restoredEquipment.gloves) || !IsValidItem(restoredEquipment.cloak) ||
+        !IsValidItem(restoredEquipment.amulet) || !IsValidItem(restoredEquipment.ring1) ||
+        !IsValidItem(restoredEquipment.ring2) ||
         !IsValidItem(restoredEquipment.quiver.id) || restoredEquipment.quiver.count < 0 ||
         restoredEquipment.quiver.count > 100000) return false;
     // Torcia solo mano secondaria: vecchi salvataggi con torcia

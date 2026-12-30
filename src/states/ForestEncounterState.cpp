@@ -10,6 +10,7 @@
 #include "rendering/Camera3DController.h"
 #include "ui/GothicTheme.h"
 #include "world/World.h"
+#include "world/WorldSeed.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -344,6 +345,28 @@ void ForestEncounterState::ProcessAttackOutcome() {
         if (!mob->IsAlive()) {
             m_game->AwardXp(40);
             m_statusText = mob->GetName() + lang::Get("forest.defeated");
+            // Bottino piccolo: spesso qualche moneta, a volte un pezzo
+            // d'armatura semplice (le cose forti stanno nelle torri).
+            if (Player* p = m_game->GetPlayer()) {
+                core::Character& sheet = p->GetCharacterMutable();
+                const std::uint32_t roll = worldseed::RandomValue() % 100u;
+                if (roll < 10u) {
+                    static constexpr core::ItemId kPieces[] = {
+                        core::items::IronHelmet, core::items::ReinforcedBoots,
+                        core::items::WoolCloak };
+                    const core::ItemId piece =
+                        kPieces[worldseed::RandomValue() % 3u];
+                    sheet.AddItem(piece);
+                    const core::ItemDef* def = core::GetItem(piece);
+                    if (def) m_statusText += " " + lang::Get("forest.loot") +
+                                             lang::ItemName(def->key);
+                } else if (roll < 45u) {
+                    const int gold = 5 + static_cast<int>(worldseed::RandomValue() % 11u);
+                    sheet.gold += gold;
+                    m_statusText += " +" + std::to_string(gold) + " " +
+                                    lang::Get("currency.gold");
+                }
+            }
         } else {
             m_statusText = lang::Get("forest.hit") + mob->GetName() +
                 lang::Get("forest.for_damage") + std::to_string(damage) +

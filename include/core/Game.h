@@ -21,6 +21,7 @@
 #include <entities/Mob.h>
 #include "ui/HUD.h"
 #include "ui/InteractionMenu.h"
+#include "ui/DebugMenu.h"
 #include "rendering/LightingSystem.h"
 
 
@@ -126,6 +127,9 @@ public:
     core::CombatSystem* GetCombatSystem() const { return m_combatSystem.get(); }
     Mob* GetHoveredMob() const { return m_hoveredMob; }
     void SetHoveredMob(Mob* mob) { m_hoveredMob = mob; }
+    void SpawnDebugEntity(int kind);
+    void ClearDebugEntities();
+    bool IsDebugMenuOpen() const { return m_debugMenu.IsOpen(); }
     core::LightingSystem* GetLightingSystem() const { return m_lightingSystem.get(); }
     ItemVisuals* GetItemVisuals() const { return m_itemVisuals.get(); }
     Village* GetVillage() const { return m_village.get(); }
@@ -275,6 +279,8 @@ private:
     static constexpr float kMobHardDespawnRadius = 56.0f;
 
     ui::InteractionMenu m_interactionMenu;
+    DebugMenu m_debugMenu;
+    std::vector<std::unique_ptr<Entity>> m_debugEntities;
 
     static constexpr float MAX_STEP_HEIGHT = 1.5f;
 

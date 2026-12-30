@@ -3,6 +3,40 @@
 #include <raylib.h>
 #include <vector>
 
+// Capsula di collisione (in coordinate mondo) per il mantello.
+struct CapeCapsule { Vector3 a, b; float radius; };
+
+// Mantello simulato (Verlet + vincoli di distanza) in coordinate mondo.
+// Ogni istanza ha il proprio stato e la propria mesh a due facce.
+class CapeCloth {
+public:
+    static constexpr int kCols = 11;
+    static constexpr int kRows = 14;
+
+    CapeCloth() = default;
+    ~CapeCloth();
+    CapeCloth(const CapeCloth&) = delete;
+    CapeCloth& operator=(const CapeCloth&) = delete;
+
+    // pins: kCols punti della riga superiore, gia' in mondo.
+    // restPose: kCols*kRows punti della forma a riposo, in mondo.
+    // back: direzione (unitaria) dietro la schiena del personaggio.
+    void Update(float dt, const Vector3* pins, const Vector3* restPose,
+                Vector3 back, const std::vector<CapeCapsule>& body, float groundY);
+    void Draw(const Material& material);
+
+private:
+    struct Link { int a, b; float rest, stiffness; };
+    void Reset(const Vector3* restPose);
+    void UpdateMesh();
+
+    std::vector<Vector3> m_pos, m_prev;
+    std::vector<Link> m_links;
+    Mesh m_mesh{};
+    float m_accumulator = 0.0f;
+    float m_time = 0.0f;
+};
+
 struct GarmentCollider {
     std::vector<Vector3> points;
     Matrix transform;

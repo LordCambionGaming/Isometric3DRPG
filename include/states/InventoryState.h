@@ -2,6 +2,7 @@
 
 #include "states/GameState.h"
 #include "core/Items.h"
+#include <string>
 #include <raylib.h>
 
 struct InteriorChest;
@@ -32,8 +33,18 @@ private:
         DRAG_EQUIP_FEET,
         DRAG_EQUIP_RIGHT,
         DRAG_EQUIP_LEFT,
-        DRAG_EQUIP_QUIVER
+        DRAG_EQUIP_QUIVER,
+        DRAG_EQUIP_GLOVES,
+        DRAG_EQUIP_CLOAK,
+        DRAG_EQUIP_AMULET,
+        DRAG_EQUIP_RING1,
+        DRAG_EQUIP_RING2
     };
+
+    // Messaggio temporaneo (conflitti mano secondaria, equipaggiato...).
+    std::string m_message;
+    float m_messageTimer = 0.0f;
+    void ShowMessage(const std::string& text) { m_message = text; m_messageTimer = 3.0f; }
 
     InteriorChest* m_containerChest = nullptr;
 

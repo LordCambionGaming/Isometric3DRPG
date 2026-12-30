@@ -80,6 +80,35 @@ Color Shade(Color c, float factor) {
 void HumanoidVisual::Setup(AssetManager& assets, const Shader* lightingShader,
                            MonsterKind kind, std::uint32_t seed) {
     m_kind = kind;
+    if (kind == MonsterKind::BlackKnight) {
+        // Modello dedicato: corpo riggato, spada separata, mantello fisico.
+        const std::string path = "models/enemies/black_knight.glb";
+        m_body = assets.LoadModel(path);
+        if (m_body && m_body->meshCount > 0 && m_body->boneCount > 0) {
+            ApplyLighting(m_body, lightingShader);
+            m_modelHeight = 1.8f; // scala 1: circa 2,1 m fino alle corna
+            m_heightMul = 1.0f;
+            for (int i = 0; i < m_body->boneCount; ++i)
+                if (std::strcmp(m_body->bones[i].name, "mixamorig:RightHand") == 0)
+                    m_boneHandR = i;
+            m_anims = assets.LoadAnimations(path, m_animCount);
+            if (m_anims) {
+                m_clipIdle = FindClip(m_anims, m_animCount, *m_body, "Idle");
+                m_clipWalk = FindClip(m_anims, m_animCount, *m_body, "Walk");
+                m_clipAttack = FindClip(m_anims, m_animCount, *m_body, "Attack1H");
+                m_clipHurt = FindClip(m_anims, m_animCount, *m_body, "Hurt");
+            }
+            m_weapon = assets.LoadModel("models/enemies/black_knight_sword.glb");
+            ApplyLighting(m_weapon, lightingShader);
+            m_cape = std::make_shared<CapeCloth>();
+            m_state = AnimState::Idle;
+            m_phase = static_cast<float>(seed % 100u) / 100.0f;
+            return;
+        }
+        // File mancante: ricade su una guardia.
+        m_body = nullptr;
+        m_kind = kind = MonsterKind::Guard;
+    }
     if (kind == MonsterKind::Boss) {
         // Custode: modello boss vero (figura fluttuante con corna,
         // spada d'osso e nastri, texture originali), non l'human
@@ -371,7 +400,7 @@ void HumanoidVisual::Update(float deltaTime, bool moving, float movedDistance) {
     }
     switch (m_state) {
         case AnimState::Attack:
-            m_phase += deltaTime / 0.8f;
+            m_phase += deltaTime / (m_kind == MonsterKind::BlackKnight ? 1.4f : 0.8f);
             if (m_phase >= 1.0f) {
                 m_state = moving ? AnimState::Walk : AnimState::Idle;
                 m_phase = 0.0f;
@@ -409,6 +438,10 @@ void HumanoidVisual::Update(float deltaTime, bool moving, float movedDistance) {
 void HumanoidVisual::Render(Vector3 position, float facingDegrees,
                              float scaleMul) const {
     if (!m_body) return;
+    if (m_kind == MonsterKind::BlackKnight) {
+        RenderBlackKnight(position, facingDegrees, (1.8f * scaleMul) / m_modelHeight);
+        return;
+    }
     if (m_kind == MonsterKind::Boss && !m_hair && !m_equipment[0]) {
         // Custode boss: un solo modello texturizzato, alto circa
         // 3,2 m (scaleMul 1.78 dal dungeon), fluttua sopra il
@@ -602,4 +635,105 @@ void HumanoidVisual::SetupVillager(AssetManager& assets,
     m_cloth = clothing;
     m_clothDark = Shade(clothing, 0.72f);
     m_trim = Shade(clothing, 1.25f);
+}
+
+void HumanoidVisual::RenderBlackKnight(Vector3 position, float facingDegrees,
+                                       float scale) const {
+    int clip = m_clipIdle;
+    if (m_state == AnimState::Walk) clip = m_clipWalk;
+    else if (m_state == AnimState::Attack) clip = m_clipAttack;
+    else if (m_state == AnimState::Hurt) clip = m_clipHurt;
+    if (clip < 0) clip = m_clipIdle;
+
+    const Transform* pose = m_body->bindPose;
+    if (m_anims && clip >= 0 && m_anims[clip].frameCount > 0) {
+        const ModelAnimation& anim = m_anims[clip];
+        const int frame = std::min(anim.frameCount - 1,
+                                   static_cast<int>(m_phase * anim.frameCount));
+        UpdateModelAnimation(*m_body, anim, frame);
+        pose = anim.framePoses[frame];
+    }
+    DrawModelEx(*m_body, position, { 0.0f, 1.0f, 0.0f }, facingDegrees,
+                { scale, scale, scale }, WHITE);
+
+    const Matrix toWorld = MatrixMultiply(
+        MatrixMultiply(MatrixScale(scale, scale, scale),
+                       MatrixRotateY(facingDegrees * DEG2RAD)),
+        MatrixTranslate(position.x, position.y, position.z));
+    auto bone = [this](const char* name) {
+        for (int i = 0; i < m_body->boneCount; ++i)
+            if (std::strcmp(m_body->bones[i].name, name) == 0) return i;
+        return 0;
+    };
+    auto joint = [&](const char* name) {
+        return Vector3Transform(pose[bone(name)].translation, toWorld);
+    };
+    auto boneDelta = [&](int i) {
+        return QuaternionNormalize(QuaternionMultiply(
+            pose[i].rotation, QuaternionInvert(m_body->bindPose[i].rotation)));
+    };
+
+    // Spada: i vertici sono relativi al polso destro nella bind pose.
+    if (m_weapon && m_boneHandR >= 0) {
+        const Vector3 t = pose[m_boneHandR].translation;
+        const Matrix hand = MatrixMultiply(
+            MatrixMultiply(QuaternionToMatrix(boneDelta(m_boneHandR)),
+                           MatrixTranslate(t.x, t.y, t.z)),
+            toWorld);
+        const Matrix saved = m_weapon->transform;
+        m_weapon->transform = hand;
+        DrawModel(*m_weapon, Vector3{ 0, 0, 0 }, 1.0f, WHITE);
+        m_weapon->transform = saved;
+    }
+
+    if (!m_cape) return;
+    // La riga alta segue il torace (Spine2).
+    const int chest = bone("mixamorig:Spine2");
+    const Quaternion chestRot = boneDelta(chest);
+    const Vector3 chestBind = m_body->bindPose[chest].translation;
+    const Matrix yaw = MatrixRotateY(facingDegrees * DEG2RAD);
+    Vector3 pins[CapeCloth::kCols];
+    Vector3 rest[CapeCloth::kCols * CapeCloth::kRows];
+    for (int r = 0; r < CapeCloth::kRows; ++r) {
+        const float t = r / float(CapeCloth::kRows - 1);
+        for (int c = 0; c < CapeCloth::kCols; ++c) {
+            const float u = c / float(CapeCloth::kCols - 1);
+            const float arch = std::sin(u * PI);
+            // Spazio modello (+Z avanti): spalle strette, orlo largo.
+            const Vector3 top = { -0.26f + 0.52f * u, 1.63f + 0.03f * arch, -0.13f - 0.07f * arch };
+            const Vector3 hem = { -0.70f + 1.40f * u, 0.06f, -0.25f - 0.34f * arch };
+            const Vector3 anchored = Vector3Add(chestBind,
+                Vector3RotateByQuaternion(Vector3Subtract(top, chestBind), chestRot));
+            const Vector3 pin = Vector3Add(pose[chest].translation,
+                                           Vector3Subtract(anchored, chestBind));
+            if (r == 0) pins[c] = Vector3Transform(pin, toWorld);
+            const float out = std::sin(t * PI * 0.5f); // si apre sotto le spalle
+            const Vector3 shape = { Lerp(pin.x, hem.x, t), Lerp(pin.y, hem.y, t),
+                                    Lerp(pin.z, hem.z, out) };
+            rest[r * CapeCloth::kCols + c] = Vector3Transform(shape, toWorld);
+        }
+    }
+
+    // Lama: punti in bind pose relativi al polso, portati nella posa.
+    const Quaternion handRot = boneDelta(m_boneHandR >= 0 ? m_boneHandR : 0);
+    auto blade = [&](float y) {
+        return Vector3Transform(Vector3Add(pose[m_boneHandR >= 0 ? m_boneHandR : 0].translation,
+            Vector3RotateByQuaternion({ -0.085f, -0.028f - 0.5f * y, 0.866f * y }, handRot)), toWorld);
+    };
+    const std::vector<CapeCapsule> body = {
+        { blade(0.20f), blade(1.55f), 0.11f * scale },
+        { joint("mixamorig:RightArm"), joint("mixamorig:RightForeArm"), 0.10f * scale },
+        { joint("mixamorig:RightForeArm"), joint("mixamorig:RightHand"), 0.09f * scale },
+        { joint("mixamorig:Hips"), joint("mixamorig:Neck"), 0.20f * scale },
+        { joint("mixamorig:LeftUpLeg"), joint("mixamorig:LeftLeg"), 0.14f * scale },
+        { joint("mixamorig:RightUpLeg"), joint("mixamorig:RightLeg"), 0.14f * scale },
+        { joint("mixamorig:LeftLeg"), joint("mixamorig:LeftFoot"), 0.12f * scale },
+        { joint("mixamorig:RightLeg"), joint("mixamorig:RightFoot"), 0.12f * scale },
+    };
+    const double now = GetTime();
+    const float dt = m_capeTime < 0.0 ? 0.0f : static_cast<float>(now - m_capeTime);
+    m_capeTime = now;
+    const Vector3 back = Vector3Transform({ 0.0f, 0.0f, -1.0f }, yaw);
+    m_cape->Update(dt, pins, rest, back, body, position.y);
+    m_cape->Draw(m_body->materials[m_body->meshMaterial[0]]);
 }

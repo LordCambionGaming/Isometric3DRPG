@@ -55,6 +55,11 @@ struct Equipment {
     ItemId feet = kNoItem;
     ItemId rightHand = kNoItem;
     ItemId leftHand = kNoItem;
+    ItemId gloves = kNoItem;
+    ItemId cloak = kNoItem;
+    ItemId amulet = kNoItem;
+    ItemId ring1 = kNoItem;
+    ItemId ring2 = kNoItem;
     ItemStack quiver{ kNoItem, 0 };
 };
 
@@ -118,14 +123,36 @@ struct Character {
         return kTable[lvl];
     }
     int ProficiencyBonus() const { return 2 + (std::max(1, level) - 1) / 4; }
+    // Classe Armatura D&D 5e: l'armatura del corpo da' la base e decide
+    // quanta Destrezza conta (leggera tutta, media fino a +2, pesante
+    // niente). Senza armatura vera: 10 + Destrezza. Scudo, elmo, guanti,
+    // gambe, stivali, mantello, amuleto e anelli aggiungono il loro bonus
+    // piatto dichiarato in tabella (Items.cpp).
     int ArmorClass() const {
-        int ac = 10 + Modifier(Ability::Dex);
-        for (ItemId id : {equipment.head, equipment.body, equipment.legs, equipment.feet}) {
+        const int dex = Modifier(Ability::Dex);
+        const ItemDef* body = GetItem(equipment.body);
+        int ac;
+        if (body && body->armorClass > 0) {
+            int dexPart = dex;
+            if (body->armorKind == ArmorKind::Medium) dexPart = std::min(dex, 2);
+            if (body->armorKind == ArmorKind::Heavy) dexPart = 0;
+            ac = body->armorClass + dexPart + body->armorBonus; // +N magico incluso
+        } else {
+            ac = 10 + dex + (body ? body->armorBonus : 0); // vestiti
+        }
+        for (ItemId id : {equipment.head, equipment.legs, equipment.feet,
+                          equipment.leftHand, equipment.gloves, equipment.cloak,
+                          equipment.amulet, equipment.ring1, equipment.ring2}) {
             const ItemDef* def = GetItem(id);
             if (def) ac += def->armorBonus;
         }
         return ac;
     }
+    // Svantaggio a Furtivita' da armatura (D&D): nel gioco la CD sale di 5.
+    bool StealthDisadvantage() const;
+    // Peso totale in kg: inventario + equipaggiato. Solo informativo,
+    // nessun limite di carico per ora.
+    float TotalWeightKg() const;
     // Ritorna quanti livelli hai guadagnato con questi XP.
     int GainXp(int amount) {
         if (amount <= 0) return 0;
@@ -149,7 +176,7 @@ struct Character {
     int Modifier(Ability a) const { return AbilityModifier(Score(a)); }
     int QuiverArrowCount() const;
     bool HasEquippedWeapon() const {
-        return equipment.rightHand != kNoItem || equipment.leftHand != kNoItem;
+        return IsWeapon(equipment.rightHand) || IsWeapon(equipment.leftHand);
     }
     bool CanEquip(ItemId id, EquipSlot slot) const;
     WeaponDef ActiveWeapon() const;

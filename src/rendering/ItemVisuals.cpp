@@ -188,8 +188,20 @@ void ItemVisuals::MakePlaceholder(Entry& e, const core::ItemDef& def) {
         case 3:  mesh = GenMeshCone(0.10f, 0.28f, 12); break;
         default: mesh = GenMeshCube(0.08f, 0.32f, 0.08f); break;
     }
+    // Forme riconoscibili per i pezzi d'armatura senza modello vero:
+    // scudo piatto, anello a toro, mantello sottile. Provvisorie ma leggibili.
+    if (def.armorKind == core::ArmorKind::Shield)
+        mesh = GenMeshCube(0.44f, 0.58f, 0.05f);
+    else if (def.validSlot == core::EquipSlot::Ring)
+        mesh = GenMeshTorus(0.035f, 0.09f, 8, 16);
+    else if (def.validSlot == core::EquipSlot::Cloak)
+        mesh = GenMeshCube(0.34f, 0.5f, 0.04f);
+    else if (def.validSlot == core::EquipSlot::Head)
+        mesh = GenMeshSphere(0.16f, 12, 10);
     e.placeholder = LoadModelFromMesh(mesh);
-    const Color col = ColorFromHSV(static_cast<float>((h >> 8) % 360), 0.55f, 0.85f);
+    const Color col = (def.tintR || def.tintG || def.tintB)
+        ? Color{ def.tintR, def.tintG, def.tintB, 255 }
+        : ColorFromHSV(static_cast<float>((h >> 8) % 360), 0.55f, 0.85f);
     e.placeholder.materials[0].maps[MATERIAL_MAP_ALBEDO].color = col;
     ApplyShader(e.placeholder);
     e.model = &e.placeholder;

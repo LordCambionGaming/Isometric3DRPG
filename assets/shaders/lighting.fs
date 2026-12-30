@@ -37,6 +37,7 @@ uniform int quality;      // 0 bassa 1 media 2 alta (F9)
 uniform vec2 resolution;
 uniform float gradeStrength;
 uniform float volumetricStrength;
+uniform float isArmor;    // 1.0 solo per armature metalliche (riflessi specchiati, zero rumore sporco)
 
 out vec4 finalColor;
 
@@ -118,7 +119,12 @@ void main()
 
     float rough = 0.75, metal = 0.0;
     float ao = 1.0;
-    if (quality >= 1) {
+    if (isArmor > 0.5) {
+        // Acciaio brunito/lucido a specchio come da reference: niente macchie fbm.
+        rough = 0.24;
+        metal = 0.86;
+        ao = 0.88 + 0.12 * clamp(N.y, 0.0, 1.0);
+    } else if (quality >= 1) {
         // Dettaglio procedurale triplanare-ish sulle coordinate mondo:
         // variazione albedo + normal map procedurale (gradiente fbm)
         // + roughness map + AO da cavita' del rumore.

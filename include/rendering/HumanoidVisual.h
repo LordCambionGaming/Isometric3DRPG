@@ -2,11 +2,13 @@
 #include <raylib.h>
 #include <array>
 #include <cstdint>
+#include <memory>
 
 class AssetManager;
+class CapeCloth;
 
 // Tipo di nemico umanoide: decide pelle, capelli, vesti e arma.
-enum class MonsterKind { Skeleton, Cultist, Guard, Boss, Bandit, Villager };
+enum class MonsterKind { Skeleton, Cultist, Guard, Boss, Bandit, Villager, BlackKnight };
 
 // Aspetto dei nemici umanoidi: personaggi medievali veri, costruiti
 // solo con gli asset gia' nel gioco, come il player:
@@ -59,6 +61,10 @@ public:
 
 private:
     enum class AnimState { Idle, Walk, Attack, Hurt };
+    void RenderBlackKnight(Vector3 position, float facingDegrees, float scale) const;
+    // Mantello del cavaliere nero: uno stato per nemico.
+    std::shared_ptr<CapeCloth> m_cape;
+    mutable double m_capeTime = -1.0;
 
     Model* m_body = nullptr;
     Model* m_hair = nullptr;

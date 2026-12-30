@@ -5,6 +5,7 @@
 #include <vector>
 #include "core/Character.h"
 #include "entities/ArrowProjectile.h"
+#include "rendering/BodyRegionMask.h"
 #include <algorithm>
 
 class ItemVisuals;   // rendering/ItemVisuals.h
@@ -55,9 +56,17 @@ public:
 
     // Optional equipment models attached to the player (share the same skeleton/bones: 0=Body, 1=Legs, 2=Feet).
     void SetEquipmentModel(int slotIndex, Model* equipModel) {
-        if (slotIndex >= 0 && slotIndex < 3) m_equipmentModels[slotIndex] = equipModel;
+        if (slotIndex >= 0 && slotIndex < 4) m_equipmentModels[slotIndex] = equipModel;
     }
-    void ClearEquipmentModels() { m_equipmentModels.fill(nullptr); }
+    void ClearEquipmentModels() {
+        m_equipmentModels.fill(nullptr);
+        m_equipmentTints.fill(WHITE);
+    }
+    // Tinta del pezzo equipaggiato: le armature senza modello vero usano
+    // il modello outfit tinto del loro colore (dichiarato, provvisorio).
+    void SetEquipmentTint(int slotIndex, Color tint) {
+        if (slotIndex >= 0 && slotIndex < 4) m_equipmentTints[slotIndex] = tint;
+    }
 
     // Visual only. Non-owning: the clip array is owned/cached by AssetManager. Call AFTER SetModel().
     // Expects the player_animated.glb clip order (kAnimIdle/kAnimWalk/kAnimAttack below). If the clips do
@@ -117,7 +126,8 @@ private:
     static constexpr float kIndicatorGapMeters = 0.15f;   // clearance between head top and indicator tip
     Model* m_model = nullptr;
     Model* m_hairModel = nullptr;
-    std::array<Model*, 3> m_equipmentModels = { nullptr, nullptr, nullptr };
+    std::array<Model*, 4> m_equipmentModels = { nullptr, nullptr, nullptr, nullptr }; // Body, Legs, Feet, Head
+    std::array<Color, 4> m_equipmentTints = { WHITE, WHITE, WHITE, WHITE };
     BoundingBox m_modelBounds = { { 0, 0, 0 }, { 0, 0, 0 } }; // local-space, measured once in SetModel
 
     // Clip indices inside player_animated.glb (read from the file's animation list).
@@ -193,6 +203,7 @@ private:
     int m_armBoneL = -1;
 
     core::Character m_character; // gameplay data, see SetCharacter()
+    mutable BodyRegionFilter m_bodyFilter; // filtro triangoli corpo sotto armatura
 
     void UpdateVisual(float dt, const Vector3& posBefore);
     bool ApplyClipPose(int clip, float phase, bool loop = true);

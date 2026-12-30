@@ -352,7 +352,7 @@ void DungeonState::SpawnEnemies() {
         { "dungeon.enemy_guard",        2, 2, { -3.0f, 0.0f, -2.0f }, 12, 13, 3, 6, 100, 20, false },
         { "dungeon.enemy_cultist",      2, 1, {  3.0f, 0.0f,  1.0f },  8, 11, 2, 6,  50, 12, false },
         { "dungeon.enemy_guard",        2, 2, {  0.0f, 0.0f, -4.0f }, 12, 13, 3, 6, 100, 20, false },
-        { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f, -3.0f }, 12, 13, 3, 6, 100, 20, false },
+        { "dungeon.enemy_black_knight", 3, 4, {  2.0f, 0.0f, -3.0f }, 12, 13, 3, 6, 100, 20, false },
         { "dungeon.enemy_guard",        3, 2, {  2.0f, 0.0f,  3.0f }, 12, 13, 3, 6, 100, 20, false },
         { "dungeon.enemy_boss",         3, 3, {  3.0f, 0.0f,  0.0f }, 28, 13, 3, 8, 700,120, true  },
     }};
@@ -381,7 +381,8 @@ void DungeonState::SpawnEnemies() {
             }
             const MonsterKind kind = s.kind == 0 ? MonsterKind::Skeleton
                 : s.kind == 1 ? MonsterKind::Cultist
-                : s.kind == 2 ? MonsterKind::Guard : MonsterKind::Boss;
+                : s.kind == 2 ? MonsterKind::Guard
+                : s.kind == 4 ? MonsterKind::BlackKnight : MonsterKind::Boss;
             enemy.mob->SetupHumanVisual(*m_game->GetAssetManager(), lightingPtr,
                                         kind, hash ^ static_cast<std::uint32_t>(m_towerIndex * 7919));
         }
@@ -820,22 +821,35 @@ void DungeonState::InteractNearby() {
             if (roll < mythicChance) {
                 static constexpr core::ItemId kMythic[] = {
                     core::items::Dawnblade, core::items::AegisOfDusk, core::items::StarfallBow };
-                lootItem = kMythic[worldseed::RandomValue() % 3u];
+                lootItem = kMythic[worldseed::RandomValue() %
+                                   (sizeof(kMythic) / sizeof(kMythic[0]))];
                 rarityKey = "dungeon.loot_legendary";
             } else if (roll < epicChance) {
                 static constexpr core::ItemId kEpic[] = {
-                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe };
-                lootItem = kEpic[worldseed::RandomValue() % 3u];
+                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe,
+                    core::items::PlateArmorPlus1, core::items::ShieldPlus2,
+                    core::items::HalfPlate, core::items::SplintArmor };
+                lootItem = kEpic[worldseed::RandomValue() %
+                                 (sizeof(kEpic) / sizeof(kEpic[0]))];
                 rarityKey = "dungeon.loot_very_rare";
             } else if (roll < rareChance) {
                 static constexpr core::ItemId kRare[] = {
-                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe };
-                lootItem = kRare[worldseed::RandomValue() % 3u];
+                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe,
+                    core::items::Breastplate, core::items::ChainmailPlus1,
+                    core::items::ShieldPlus1, core::items::RingOfProtection,
+                    core::items::AmuletOfProtection, core::items::PlateGreaves };
+                lootItem = kRare[worldseed::RandomValue() %
+                                 (sizeof(kRare) / sizeof(kRare[0]))];
                 rarityKey = "dungeon.loot_rare";
             } else if (roll < rareChance + 3500u) {
                 static constexpr core::ItemId kUncommon[] = {
-                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow };
-                lootItem = kUncommon[worldseed::RandomValue() % 3u];
+                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow,
+                    core::items::StuddedLeather, core::items::Shield,
+                    core::items::IronHelmet, core::items::LeatherArmorPlus1,
+                    core::items::CloakOfProtection,
+                    core::items::ScaleMail, core::items::ChainLeggings };
+                lootItem = kUncommon[worldseed::RandomValue() %
+                                     (sizeof(kUncommon) / sizeof(kUncommon[0]))];
                 rarityKey = "dungeon.loot_uncommon";
             }
             if (lootItem != core::kNoItem) {
@@ -869,22 +883,35 @@ void DungeonState::InteractNearby() {
             if (roll < mythicChance) {
                 static constexpr core::ItemId kMythic[] = {
                     core::items::Dawnblade, core::items::AegisOfDusk, core::items::StarfallBow };
-                lootItem = kMythic[worldseed::RandomValue() % 3u];
+                lootItem = kMythic[worldseed::RandomValue() %
+                                   (sizeof(kMythic) / sizeof(kMythic[0]))];
                 rarityKey = "dungeon.loot_legendary";
             } else if (roll < epicChance) {
                 static constexpr core::ItemId kEpic[] = {
-                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe };
-                lootItem = kEpic[worldseed::RandomValue() % 3u];
+                    core::items::Greatsword, core::items::PlateArmor, core::items::Greataxe,
+                    core::items::PlateArmorPlus1, core::items::ShieldPlus2,
+                    core::items::HalfPlate, core::items::SplintArmor };
+                lootItem = kEpic[worldseed::RandomValue() %
+                                 (sizeof(kEpic) / sizeof(kEpic[0]))];
                 rarityKey = "dungeon.loot_very_rare";
             } else if (roll < rareChance) {
                 static constexpr core::ItemId kRare[] = {
-                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe };
-                lootItem = kRare[worldseed::RandomValue() % 3u];
+                    core::items::Chainmail, core::items::Longbow, core::items::Greataxe,
+                    core::items::Breastplate, core::items::ChainmailPlus1,
+                    core::items::ShieldPlus1, core::items::RingOfProtection,
+                    core::items::AmuletOfProtection, core::items::PlateGreaves };
+                lootItem = kRare[worldseed::RandomValue() %
+                                 (sizeof(kRare) / sizeof(kRare[0]))];
                 rarityKey = "dungeon.loot_rare";
             } else if (roll < rareChance + 3500u) {
                 static constexpr core::ItemId kUncommon[] = {
-                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow };
-                lootItem = kUncommon[worldseed::RandomValue() % 3u];
+                    core::items::Longsword, core::items::LeatherArmor, core::items::Bow,
+                    core::items::StuddedLeather, core::items::Shield,
+                    core::items::IronHelmet, core::items::LeatherArmorPlus1,
+                    core::items::CloakOfProtection,
+                    core::items::ScaleMail, core::items::ChainLeggings };
+                lootItem = kUncommon[worldseed::RandomValue() %
+                                     (sizeof(kUncommon) / sizeof(kUncommon[0]))];
                 rarityKey = "dungeon.loot_uncommon";
             }
             if (lootItem != core::kNoItem) {
@@ -1050,6 +1077,11 @@ void DungeonState::TryStealth() {
     }
     const int tier = m_game->DungeonTowerTier(m_towerIndex);
     int dc = 10 + tier + m_floor;
+    // Armatura con svantaggio a Furtivita' (D&D): la CD sale di 5.
+    if (player->GetCharacter().StealthDisadvantage()) {
+        dc += 5;
+        AddLog(lang::Get("dungeon.stealth_armor"));
+    }
     for (const DungeonEnemy& e : m_enemies) {
         if (e.floor != m_floor || !e.mob || !e.mob->IsAlive()) continue;
         if (e.isBoss) dc = std::max(dc, 14 + tier);

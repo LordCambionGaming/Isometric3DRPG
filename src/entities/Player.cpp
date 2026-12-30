@@ -164,6 +164,7 @@ void Player::SetModel(Model* model) {
     }
     m_model = model;
     m_modelBounds = bb;
+    m_bodyFilter.Build(*m_model);
 
     // Hand bones: where the items held in the hands are attached.
     // Preferiamo RightHandMiddle1 / LeftHandMiddle1 (il palmo/centro della mano).
@@ -774,7 +775,9 @@ void Player::UpdateVisual(float dt, const Vector3& posBefore) {
         }
     }
     // Only apply cloth physics to Body slot (index 0); never deform Legs (1) or Feet/Boots (2).
-    if (!m_equipmentModels.empty() && m_equipmentModels[0]) {
+    // Fisica stoffa solo per il vestito medievale lungo: mai su armature rigide.
+    if (!m_equipmentModels.empty() && m_equipmentModels[0] &&
+        m_character.equipment.body == core::items::MedievalDress) {
         ClothPhysics::UpdateSkirtCloth(m_equipmentModels[0], m_model, dt, worldVel, m_visualYaw, animUpdated,
                                        leftHandModel, rightHandModel, hasHands,
                                        leftForearmModel, rightForearmModel, hasForearms);
@@ -1060,20 +1063,59 @@ void Player::RenderPreview(Vector3 drawPos, float yawDegrees, const Shader* over
         swapShaders(m_equipmentModels[i], savedEquip[i]);
     }
 
+    auto isBasicOutfit = [](core::ItemId id) {
+        return id == core::items::MedievalDress ||
+               id == core::items::MedievalShorts ||
+               id == core::items::MedievalBoots ||
+               id == core::items::MedievalTunic ||
+               id == core::items::MedievalTrousers ||
+               id == core::items::MaleLeatherBoots;
+    };
+    const core::ItemId slotIds[4] = {
+        m_character.equipment.body,
+        m_character.equipment.legs,
+        m_character.equipment.feet,
+        m_character.equipment.head
+    };
+    std::array<const Model*, 4> armorOnly = { nullptr, nullptr, nullptr, nullptr };
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (m_equipmentModels[i] && slotIds[i] != core::kNoItem && !isBasicOutfit(slotIds[i])) {
+            armorOnly[i] = m_equipmentModels[i];
+        }
+    }
+    m_bodyFilter.ApplyForEquipment(*m_model, armorOnly.data(), armorOnly.size());
+
     DrawModelEx(*m_model, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
                 Vector3{ scale, scale, scale }, WHITE);
-    if (m_hairModel) {
+    // Ripristina subito il modello condiviso cosi' gli NPC non ereditano il taglio.
+    m_bodyFilter.Restore(*m_model);
+    if (m_hairModel && m_equipmentModels[3] == nullptr) {
         rlDisableBackfaceCulling();
         DrawModelEx(*m_hairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
                     Vector3{ scale, scale, scale }, WHITE);
         rlEnableBackfaceCulling();
     }
-    for (Model* equipModel : m_equipmentModels) {
-        if (equipModel) {
-            DrawModelEx(*equipModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
-                        Vector3{ scale, scale, scale }, WHITE);
+    auto setArmorUniform = [](const Model* mdl, float val) {
+        if (!mdl || mdl->materialCount <= 0) return;
+        const Shader& sh = mdl->materials[0].shader;
+        if (sh.id == 0) return;
+        const int loc = GetShaderLocation(sh, "isArmor");
+        if (loc >= 0) SetShaderValue(sh, loc, &val, SHADER_UNIFORM_FLOAT);
+    };
+    rlDisableBackfaceCulling();
+    for (std::size_t i = 0; i < m_equipmentModels.size(); ++i) {
+        if (m_equipmentModels[i]) {
+            const bool isArm = (m_character.equipment.body != core::kNoItem && i == 0 && !isBasicOutfit(m_character.equipment.body))
+                            || (m_character.equipment.legs != core::kNoItem && i == 1 && !isBasicOutfit(m_character.equipment.legs))
+                            || (m_character.equipment.feet != core::kNoItem && i == 2 && !isBasicOutfit(m_character.equipment.feet))
+                            || (i == 3);
+            if (isArm) setArmorUniform(m_equipmentModels[i], 1.0f);
+            DrawModelEx(*m_equipmentModels[i], drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, yawDegrees,
+                        Vector3{ scale, scale, scale }, m_equipmentTints[i]);
+            if (isArm) setArmorUniform(m_equipmentModels[i], 0.0f);
         }
     }
+    rlEnableBackfaceCulling();
 
     const float savedYaw = m_visualYaw;
     const_cast<Player*>(this)->m_visualYaw = yawDegrees * DEG2RAD;
@@ -1097,7 +1139,8 @@ void Player::RefreshPose() {
     if (animUpdated) {
         // Riapplica subito la fisica della gonna/capelli: gli NPC/mob condividono
         // lo stesso modello e ApplyClipPose sopra avrebbe cancellato gli offset cloth.
-        if (!m_equipmentModels.empty() && m_equipmentModels[0]) {
+        if (!m_equipmentModels.empty() && m_equipmentModels[0] &&
+            m_character.equipment.body == core::items::MedievalDress) {
             ClothPhysics::UpdateSkirtCloth(m_equipmentModels[0], m_model, 0.0001f,
                                            Vector3{ 0, 0, 0 }, m_visualYaw, true,
                                            Vector3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, false,
@@ -1120,20 +1163,60 @@ void Player::Render() const {
         // Y : lowest vertex of the model sits exactly on the player's surface height.
         const Vector3 drawPos = { p.x, p.y, p.z };
         // Visual yaw only (smoothed in UpdateVisual); the gameplay position is untouched.
+        auto isBasicOutfit = [](core::ItemId id) {
+            return id == core::items::MedievalDress ||
+                   id == core::items::MedievalShorts ||
+                   id == core::items::MedievalBoots ||
+                   id == core::items::MedievalTunic ||
+                   id == core::items::MedievalTrousers ||
+                   id == core::items::MaleLeatherBoots;
+        };
+        const core::ItemId slotIds[4] = {
+            m_character.equipment.body,
+            m_character.equipment.legs,
+            m_character.equipment.feet,
+            m_character.equipment.head
+        };
+        std::array<const Model*, 4> armorOnly = { nullptr, nullptr, nullptr, nullptr };
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (m_equipmentModels[i] && slotIds[i] != core::kNoItem && !isBasicOutfit(slotIds[i])) {
+                armorOnly[i] = m_equipmentModels[i];
+            }
+        }
+        m_bodyFilter.ApplyForEquipment(*m_model, armorOnly.data(), armorOnly.size());
+
         DrawModelEx(*m_model, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_visualYaw * RAD2DEG,
                     Vector3{ scale, scale, scale }, WHITE);
-        if (m_hairModel) {
+        // Ripristina subito il modello condiviso cosi' gli NPC non ereditano il taglio.
+        m_bodyFilter.Restore(*m_model);
+        if (m_hairModel && m_equipmentModels[3] == nullptr) {
             rlDisableBackfaceCulling();
             DrawModelEx(*m_hairModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_visualYaw * RAD2DEG,
                         Vector3{ scale, scale, scale }, WHITE);
             rlEnableBackfaceCulling();
         }
-        for (Model* equipModel : m_equipmentModels) {
-            if (equipModel) {
-                DrawModelEx(*equipModel, drawPos, Vector3{ 0.0f, 1.0f, 0.0f }, m_visualYaw * RAD2DEG,
-                            Vector3{ scale, scale, scale }, WHITE);
+        auto setArmorUniform = [](const Model* mdl, float val) {
+            if (!mdl || mdl->materialCount <= 0) return;
+            const Shader& sh = mdl->materials[0].shader;
+            if (sh.id == 0) return;
+            const int loc = GetShaderLocation(sh, "isArmor");
+            if (loc >= 0) SetShaderValue(sh, loc, &val, SHADER_UNIFORM_FLOAT);
+        };
+        rlDisableBackfaceCulling();
+        for (std::size_t i = 0; i < m_equipmentModels.size(); ++i) {
+            if (m_equipmentModels[i]) {
+                const bool isArm = (m_character.equipment.body != core::kNoItem && i == 0 && !isBasicOutfit(m_character.equipment.body))
+                                || (m_character.equipment.legs != core::kNoItem && i == 1 && !isBasicOutfit(m_character.equipment.legs))
+                                || (m_character.equipment.feet != core::kNoItem && i == 2 && !isBasicOutfit(m_character.equipment.feet))
+                                || (i == 3);
+                if (isArm) setArmorUniform(m_equipmentModels[i], 1.0f);
+                DrawModelEx(*m_equipmentModels[i], drawPos, Vector3{ 0.0f, 1.0f, 0.0f },
+                            m_visualYaw * RAD2DEG, Vector3{ scale, scale, scale },
+                            m_equipmentTints[i]);
+                if (isArm) setArmorUniform(m_equipmentModels[i], 0.0f);
             }
         }
+        rlEnableBackfaceCulling();
         RenderHeldItems(drawPos, scale);
         return;
     }

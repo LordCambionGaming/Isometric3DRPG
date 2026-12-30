@@ -544,3 +544,173 @@ void ClothPhysics::UpdateHairCloth(Model* hairModel, const Model* bodyModel, flo
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Mantello
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kCapeVerts = CapeCloth::kCols * CapeCloth::kRows;
+constexpr int kCapeQuads = (CapeCloth::kCols - 1) * (CapeCloth::kRows - 1);
+constexpr float kCapeStep = 1.0f / 120.0f;
+}
+
+CapeCloth::~CapeCloth() {
+    if (m_mesh.vaoId != 0 && IsWindowReady()) UnloadMesh(m_mesh);
+}
+
+void CapeCloth::Reset(const Vector3* restPose) {
+    m_pos.assign(restPose, restPose + kCapeVerts);
+    m_prev = m_pos;
+    m_links.clear();
+    auto link = [this, restPose](int a, int b, float stiffness) {
+        m_links.push_back({ a, b, Vector3Distance(restPose[a], restPose[b]), stiffness });
+    };
+    for (int r = 0; r < kRows; ++r) {
+        for (int c = 0; c < kCols; ++c) {
+            const int i = r * kCols + c;
+            if (c + 1 < kCols) link(i, i + 1, 0.9f);              // trama
+            if (r + 1 < kRows) link(i, i + kCols, 1.0f);          // ordito
+            if (c + 1 < kCols && r + 1 < kRows) {                 // diagonali
+                link(i, i + kCols + 1, 0.35f);
+                link(i + 1, i + kCols, 0.35f);
+            }
+            if (c + 2 < kCols) link(i, i + 2, 0.12f);             // piega
+            if (r + 2 < kRows) link(i, i + 2 * kCols, 0.12f);
+        }
+    }
+}
+
+void CapeCloth::Update(float dt, const Vector3* pins, const Vector3* restPose,
+                       Vector3 back, const std::vector<CapeCapsule>& body, float groundY) {
+    // Primo frame o teletrasporto (cambio piano, snap): riparte da fermo.
+    if (m_pos.empty() || Vector3Distance(m_pos[kCols / 2], pins[kCols / 2]) > 0.8f) {
+        Reset(restPose);
+        m_accumulator = kCapeStep;
+    }
+    m_accumulator += std::min(dt, 0.05f);
+
+    const Vector3 side = { back.z, 0.0f, -back.x };
+    const Vector3 top = Vector3Scale(Vector3Add(pins[0], pins[kCols - 1]), 0.5f);
+
+    while (m_accumulator >= kCapeStep) {
+        m_accumulator -= kCapeStep;
+        m_time += kCapeStep;
+
+        for (int i = kCols; i < kCapeVerts; ++i) {
+            const Vector3 p = m_pos[i];
+            Vector3 vel = Vector3Scale(Vector3Subtract(p, m_prev[i]), 0.975f);
+            // Peso + brezza leggera verso dietro.
+            const float wind = 0.5f + 0.5f * std::sin(m_time * 2.3f + (i % kCols) * 0.55f + (i / kCols) * 0.35f);
+            Vector3 acc = Vector3Scale(back, 0.6f * wind);
+            acc.y -= 9.81f;
+            // Richiamo morbido alla forma a campana, per non accartocciarsi.
+            acc = Vector3Add(acc, Vector3Scale(Vector3Subtract(restPose[i], p), 7.0f));
+            m_prev[i] = p;
+            m_pos[i] = Vector3Add(Vector3Add(p, vel), Vector3Scale(acc, kCapeStep * kCapeStep));
+        }
+
+        for (int iter = 0; iter < 5; ++iter) {
+            for (int c = 0; c < kCols; ++c) m_pos[c] = pins[c];
+            for (const Link& l : m_links) {
+                const Vector3 d = Vector3Subtract(m_pos[l.b], m_pos[l.a]);
+                const float len = Vector3Length(d);
+                if (len < 1e-5f) continue;
+                const float wa = l.a < kCols ? 0.0f : 1.0f;
+                const float wb = l.b < kCols ? 0.0f : 1.0f;
+                if (wa + wb == 0.0f) continue;
+                const Vector3 corr = Vector3Scale(d, (len - l.rest) / len * l.stiffness / (wa + wb));
+                m_pos[l.a] = Vector3Add(m_pos[l.a], Vector3Scale(corr, wa));
+                m_pos[l.b] = Vector3Subtract(m_pos[l.b], Vector3Scale(corr, wb));
+            }
+            for (int i = kCols; i < kCapeVerts; ++i) {
+                Vector3& p = m_pos[i];
+                for (const CapeCapsule& cap : body) {
+                    const Vector3 ab = Vector3Subtract(cap.b, cap.a);
+                    const float len2 = Vector3LengthSqr(ab);
+                    const float t = len2 > 1e-6f
+                        ? Clamp(Vector3DotProduct(Vector3Subtract(p, cap.a), ab) / len2, 0.0f, 1.0f) : 0.0f;
+                    const Vector3 q = Vector3Add(cap.a, Vector3Scale(ab, t));
+                    const Vector3 d = Vector3Subtract(p, q);
+                    const float dist = Vector3Length(d);
+                    if (dist < cap.radius && dist > 1e-5f)
+                        p = Vector3Add(q, Vector3Scale(d, cap.radius / dist));
+                }
+                // Il mantello non passa mai davanti alla schiena.
+                const Vector3 rel = Vector3Subtract(p, top);
+                const float depth = Vector3DotProduct(rel, back);
+                if (std::fabs(Vector3DotProduct(rel, side)) < 0.55f && depth < -0.02f)
+                    p = Vector3Add(p, Vector3Scale(back, -0.02f - depth));
+                p.y = std::max(p.y, groundY + 0.015f);
+            }
+        }
+        for (int c = 0; c < kCols; ++c) m_pos[c] = m_prev[c] = pins[c];
+    }
+    UpdateMesh();
+}
+
+void CapeCloth::UpdateMesh() {
+    const bool first = m_mesh.vertices == nullptr;
+    if (first) {
+        m_mesh.vertexCount = kCapeVerts * 2;          // fodera + esterno
+        m_mesh.triangleCount = kCapeQuads * 4;
+        m_mesh.vertices = static_cast<float*>(MemAlloc(m_mesh.vertexCount * 3 * sizeof(float)));
+        m_mesh.normals = static_cast<float*>(MemAlloc(m_mesh.vertexCount * 3 * sizeof(float)));
+        m_mesh.texcoords = static_cast<float*>(MemAlloc(m_mesh.vertexCount * 2 * sizeof(float)));
+        m_mesh.indices = static_cast<unsigned short*>(MemAlloc(m_mesh.triangleCount * 3 * sizeof(unsigned short)));
+        // Zone a tinta unita dell'atlante del cavaliere (1024x1024).
+        for (int side = 0; side < 2; ++side) {
+            const float u0 = side == 0 ? 40.0f : 250.0f, u1 = side == 0 ? 180.0f : 330.0f;
+            const float v0 = side == 0 ? 660.0f : 710.0f, v1 = side == 0 ? 860.0f : 870.0f;
+            for (int i = 0; i < kCapeVerts; ++i) {
+                const int o = (side * kCapeVerts + i) * 2;
+                m_mesh.texcoords[o] = (u0 + (u1 - u0) * (i % kCols) / float(kCols - 1)) / 1024.0f;
+                m_mesh.texcoords[o + 1] = (v0 + (v1 - v0) * (i / kCols) / float(kRows - 1)) / 1024.0f;
+            }
+        }
+        int k = 0;
+        for (int side = 0; side < 2; ++side) {
+            const int base = side * kCapeVerts;
+            for (int r = 0; r + 1 < kRows; ++r) {
+                for (int c = 0; c + 1 < kCols; ++c) {
+                    const int a = base + r * kCols + c, b = a + 1, d = a + kCols, e = d + 1;
+                    // side 0 = esterno (guarda dietro), side 1 = fodera rossa
+                    const int tri[6] = { a, d, b,  b, d, e };
+                    for (int t = 0; t < 6; t += 3) {
+                        m_mesh.indices[k++] = static_cast<unsigned short>(tri[t]);
+                        m_mesh.indices[k++] = static_cast<unsigned short>(tri[t + (side == 0 ? 2 : 1)]);
+                        m_mesh.indices[k++] = static_cast<unsigned short>(tri[t + (side == 0 ? 1 : 2)]);
+                    }
+                }
+            }
+        }
+    }
+    for (int r = 0; r < kRows; ++r) {
+        for (int c = 0; c < kCols; ++c) {
+            const int i = r * kCols + c;
+            const Vector3 dx = Vector3Subtract(m_pos[r * kCols + std::min(c + 1, kCols - 1)],
+                                               m_pos[r * kCols + std::max(c - 1, 0)]);
+            const Vector3 dy = Vector3Subtract(m_pos[std::min(r + 1, kRows - 1) * kCols + c],
+                                               m_pos[std::max(r - 1, 0) * kCols + c]);
+            // c va dalla destra alla sinistra del personaggio:
+            // dx x dy punta fuori dalla schiena.
+            const Vector3 n = Vector3Normalize(Vector3CrossProduct(dx, dy));
+            for (int side = 0; side < 2; ++side) {
+                const float s = side == 0 ? 1.0f : -1.0f;
+                const int o = (side * kCapeVerts + i) * 3;
+                const Vector3 p = Vector3Add(m_pos[i], Vector3Scale(n, 0.004f * s));
+                m_mesh.vertices[o] = p.x; m_mesh.vertices[o + 1] = p.y; m_mesh.vertices[o + 2] = p.z;
+                m_mesh.normals[o] = n.x * s; m_mesh.normals[o + 1] = n.y * s; m_mesh.normals[o + 2] = n.z * s;
+            }
+        }
+    }
+    if (first) {
+        UploadMesh(&m_mesh, true);
+    } else {
+        UpdateMeshBuffer(m_mesh, 0, m_mesh.vertices, m_mesh.vertexCount * 3 * sizeof(float), 0);
+        UpdateMeshBuffer(m_mesh, 2, m_mesh.normals, m_mesh.vertexCount * 3 * sizeof(float), 0);
+    }
+}
+
+void CapeCloth::Draw(const Material& material) {
+    if (m_mesh.vaoId != 0) DrawMesh(m_mesh, material, MatrixIdentity());
+}

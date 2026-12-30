@@ -158,6 +158,7 @@ void InventoryState::Update(float deltaTime) {
     
     core::Character& c = player->GetCharacterMutable();
     Vector2 mousePos = GetMousePosition();
+    if (m_messageTimer > 0.0f) m_messageTimer = std::max(0.0f, m_messageTimer - deltaTime);
     
     const int sw = GetScreenWidth(), sh = GetScreenHeight();
 
@@ -186,7 +187,7 @@ void InventoryState::Update(float deltaTime) {
     const float chestGridY = topY + 90.0f;
 
     // Normal-mode panel
-    const float normPanelW = 860.0f, normPanelH = 540.0f;
+    const float normPanelW = 860.0f, normPanelH = 600.0f;
     const float px = (sw - normPanelW) / 2.0f;
     const float py = (sh - normPanelH) / 2.0f;
     const float gridX = px + 490.0f;
@@ -209,6 +210,85 @@ void InventoryState::Update(float deltaTime) {
             c.gold += m_containerChest->gold;
             m_containerChest->gold = 0;
             if (m_containerChest->items.empty()) m_containerChest->looted = true;
+        }
+    }
+
+
+    // Click destro: equipaggia subito dallo zaino (scambia con chi occupa
+    // lo slot) o squipaggia dallo slot allo zaino. Il trascinamento resta.
+    if (!m_containerChest && !m_isDragging && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
+        struct SlotDef { float x; float y; core::ItemId* idPtr; core::EquipSlot eSlot; };
+        SlotDef slots[] = {
+            { px+ 38, py+ 92, &c.equipment.head,      core::EquipSlot::Head },
+            { px+ 38, py+176, &c.equipment.body,      core::EquipSlot::Body },
+            { px+ 38, py+260, &c.equipment.legs,      core::EquipSlot::Legs },
+            { px+ 38, py+344, &c.equipment.feet,      core::EquipSlot::Feet },
+            { px+378, py+176, &c.equipment.rightHand, core::EquipSlot::RightHand },
+            { px+378, py+260, &c.equipment.leftHand,  core::EquipSlot::LeftHand },
+            { px+ 38, py+448, &c.equipment.gloves,    core::EquipSlot::Hands },
+            { px+110, py+448, &c.equipment.cloak,     core::EquipSlot::Cloak },
+            { px+182, py+448, &c.equipment.amulet,    core::EquipSlot::Amulet },
+            { px+254, py+448, &c.equipment.ring1,     core::EquipSlot::Ring1 },
+            { px+326, py+448, &c.equipment.ring2,     core::EquipSlot::Ring2 }
+        };
+        bool handled = false;
+        for (auto& sl : slots) {
+            Rectangle r = { sl.x, sl.y, SLOT_SIZE, SLOT_SIZE };
+            if (CheckCollisionPointRec(mousePos, r) && *sl.idPtr != core::kNoItem) {
+                c.AddItem(*sl.idPtr, 1);
+                *sl.idPtr = core::kNoItem;
+                m_game->SetupPlayerVisuals();
+                handled = true;
+                break;
+            }
+        }
+        if (!handled) {
+            for (int row = 0; row < GRID_ROWS && !handled; ++row) {
+                for (int col = 0; col < GRID_COLS && !handled; ++col) {
+                    int idx = (m_scrollOffset + row) * GRID_COLS + col;
+                    if (idx >= totalItems || c.inventory[idx].id == core::kNoItem) continue;
+                    Rectangle r = { gridX + col*(SLOT_SIZE+SLOT_PADDING),
+                                    gridY + row*(SLOT_SIZE+SLOT_PADDING), SLOT_SIZE, SLOT_SIZE };
+                    if (!CheckCollisionPointRec(mousePos, r)) continue;
+                    handled = true;
+                    const core::ItemId id = c.inventory[idx].id;
+                    const core::ItemDef* def = core::GetItem(id);
+                    if (!def || def->validSlot == core::EquipSlot::None) break;
+                    // Slot di destinazione: anello libero, arco/torcia/scudo a
+                    // sinistra, armi a destra (o sinistra se destra occupata
+                    // da un'arma a due mani non si puo': CanEquip decide).
+                    core::EquipSlot target = def->validSlot;
+                    if (target == core::EquipSlot::Ring)
+                        target = c.equipment.ring1 == core::kNoItem ? core::EquipSlot::Ring1
+                                                                    : core::EquipSlot::Ring2;
+                    if (target == core::EquipSlot::AnyHand)
+                        target = (def->weapon.grip == core::WeaponGrip::Bow)
+                                     ? core::EquipSlot::LeftHand : core::EquipSlot::RightHand;
+                    core::ItemId* slotPtr = nullptr;
+                    for (auto& sl : slots) if (sl.eSlot == target) slotPtr = sl.idPtr;
+                    if (!slotPtr) break;
+                    if (!c.CanEquip(id, target)) {
+                        ShowMessage(lang::Get("inventory.conflict_hands"));
+                        break;
+                    }
+                    const core::ItemId occupant = *slotPtr;
+                    if (--c.inventory[idx].count <= 0) {
+                        c.inventory[idx].id = core::kNoItem;
+                        c.inventory[idx].count = 0;
+                    }
+                    *slotPtr = id;
+                    if (occupant != core::kNoItem) c.AddItem(occupant, 1);
+                    // Scudo e torcia si escludono: chi c'era torna nello zaino.
+                    if (occupant != core::kNoItem &&
+                        (core::IsShield(id) || id == core::items::Torch ||
+                         core::IsShield(occupant) || occupant == core::items::Torch))
+                        ShowMessage(lang::Get("inventory.shield_torch_swap"));
+                    m_game->SetupPlayerVisuals();
+                }
+            }
+            c.inventory.erase(std::remove_if(c.inventory.begin(), c.inventory.end(),
+                [](const core::ItemStack& st) { return st.id == core::kNoItem || st.count <= 0; }),
+                c.inventory.end());
         }
     }
 
@@ -277,7 +357,12 @@ void InventoryState::Update(float deltaTime) {
                 { DRAG_EQUIP_LEGS,  px+ 38, py+260, &c.equipment.legs,      core::EquipSlot::Legs },
                 { DRAG_EQUIP_FEET,  px+ 38, py+344, &c.equipment.feet,      core::EquipSlot::Feet },
                 { DRAG_EQUIP_RIGHT, px+378, py+176, &c.equipment.rightHand, core::EquipSlot::RightHand },
-                { DRAG_EQUIP_LEFT,  px+378, py+260, &c.equipment.leftHand,  core::EquipSlot::LeftHand }
+                { DRAG_EQUIP_LEFT,  px+378, py+260, &c.equipment.leftHand,  core::EquipSlot::LeftHand },
+                { DRAG_EQUIP_GLOVES, px+ 38, py+448, &c.equipment.gloves,   core::EquipSlot::Hands },
+                { DRAG_EQUIP_CLOAK,  px+110, py+448, &c.equipment.cloak,    core::EquipSlot::Cloak },
+                { DRAG_EQUIP_AMULET, px+182, py+448, &c.equipment.amulet,   core::EquipSlot::Amulet },
+                { DRAG_EQUIP_RING1,  px+254, py+448, &c.equipment.ring1,    core::EquipSlot::Ring1 },
+                { DRAG_EQUIP_RING2,  px+326, py+448, &c.equipment.ring2,    core::EquipSlot::Ring2 }
             };
             for (auto& s : equipSlots) {
                 Rectangle r = { s.x, s.y, SLOT_SIZE, SLOT_SIZE };
@@ -369,16 +454,29 @@ void InventoryState::Update(float deltaTime) {
                 { DRAG_EQUIP_LEGS,  px+ 38, py+260, &c.equipment.legs,      core::EquipSlot::Legs },
                 { DRAG_EQUIP_FEET,  px+ 38, py+344, &c.equipment.feet,      core::EquipSlot::Feet },
                 { DRAG_EQUIP_RIGHT, px+378, py+176, &c.equipment.rightHand, core::EquipSlot::RightHand },
-                { DRAG_EQUIP_LEFT,  px+378, py+260, &c.equipment.leftHand,  core::EquipSlot::LeftHand }
+                { DRAG_EQUIP_LEFT,  px+378, py+260, &c.equipment.leftHand,  core::EquipSlot::LeftHand },
+                { DRAG_EQUIP_GLOVES, px+ 38, py+448, &c.equipment.gloves,   core::EquipSlot::Hands },
+                { DRAG_EQUIP_CLOAK,  px+110, py+448, &c.equipment.cloak,    core::EquipSlot::Cloak },
+                { DRAG_EQUIP_AMULET, px+182, py+448, &c.equipment.amulet,   core::EquipSlot::Amulet },
+                { DRAG_EQUIP_RING1,  px+254, py+448, &c.equipment.ring1,    core::EquipSlot::Ring1 },
+                { DRAG_EQUIP_RING2,  px+326, py+448, &c.equipment.ring2,    core::EquipSlot::Ring2 }
             };
             if (!dropped) {
                 for (auto& s : equipSlots) {
                     Rectangle r = { s.x, s.y, SLOT_SIZE, SLOT_SIZE };
                     if (CheckCollisionPointRec(mousePos, r)) {
                         if (c.CanEquip(m_draggedItemId, s.eSlot)) {
-                            if (*s.idPtr != core::kNoItem) c.AddItem(*s.idPtr, 1);
+                            const core::ItemId occupant = *s.idPtr;
+                            if (occupant != core::kNoItem) c.AddItem(occupant, 1);
                             *s.idPtr = m_draggedItemId; dropped = true;
+                            if (occupant != core::kNoItem &&
+                                (core::IsShield(m_draggedItemId) || m_draggedItemId == core::items::Torch ||
+                                 core::IsShield(occupant) || occupant == core::items::Torch))
+                                ShowMessage(lang::Get("inventory.shield_torch_swap"));
                             m_game->SetupPlayerVisuals();
+                        } else if (s.eSlot == core::EquipSlot::LeftHand ||
+                                   s.eSlot == core::EquipSlot::RightHand) {
+                            ShowMessage(lang::Get("inventory.conflict_hands"));
                         }
                         break;
                     }
@@ -524,6 +622,12 @@ void InventoryState::DrawTooltip(Vector2 mousePos, core::ItemId id, int count) c
         case core::EquipSlot::LeftHand:  sub = lang::Get("inventory.left_hand"); break;
         case core::EquipSlot::Quiver:    sub = lang::Get("inventory.quiver"); break;
         case core::EquipSlot::AnyHand:   sub = lang::Get("inventory.one_hand"); break;
+        case core::EquipSlot::Hands:     sub = lang::Get("inventory.gloves"); break;
+        case core::EquipSlot::Cloak:     sub = lang::Get("inventory.cloak"); break;
+        case core::EquipSlot::Amulet:    sub = lang::Get("inventory.amulet"); break;
+        case core::EquipSlot::Ring:
+        case core::EquipSlot::Ring1:
+        case core::EquipSlot::Ring2:     sub = lang::Get("inventory.ring"); break;
         default:                         sub = localizedCategory(def->category); break;
     }
 
@@ -536,6 +640,34 @@ void InventoryState::DrawTooltip(Vector2 mousePos, core::ItemId id, int count) c
             kGold
         });
     }
+    if (def->armorClass > 0) {
+        // Armatura del corpo: CA base + regola Destrezza della classe.
+        std::string kindKey = "inventory.armor_light";
+        if (def->armorKind == core::ArmorKind::Medium) kindKey = "inventory.armor_medium";
+        if (def->armorKind == core::ArmorKind::Heavy) kindKey = "inventory.armor_heavy";
+        std::string line = lang::Get("inventory.ac_short") + " " +
+                           std::to_string(def->armorClass + def->armorBonus) +
+                           " (" + lang::Get(kindKey) + ")";
+        lines.push_back({ line, kGold });
+    } else if (def->armorBonus != 0) {
+        lines.push_back({ "+" + std::to_string(def->armorBonus) + " " +
+                          lang::Get("inventory.ac_short"), kGold });
+    }
+    if (def->stealthDisadvantage)
+        lines.push_back({ lang::Get("inventory.stealth_disadvantage"), Fade(kBone, 0.85f) });
+    if (def->rarity != core::Rarity::Common) {
+        std::string rarityKey = "inventory.rarity_uncommon";
+        if (def->rarity == core::Rarity::Rare) rarityKey = "inventory.rarity_rare";
+        if (def->rarity == core::Rarity::VeryRare) rarityKey = "inventory.rarity_very_rare";
+        if (def->rarity == core::Rarity::Legendary) rarityKey = "inventory.rarity_legendary";
+        lines.push_back({ lang::Get(rarityKey), kGoldBright });
+    }
+    if (def->price > 0)
+        lines.push_back({ lang::Get("inventory.value") + ": " + std::to_string(def->price) +
+                          " " + lang::Get("currency.gold"), kBone });
+    if (def->weightKg > 0.0f)
+        lines.push_back({ lang::Get("inventory.weight") + ": " +
+                          TextFormat("%.1f", def->weightKg) + " kg", Fade(kBone, 0.85f) });
     if (count > 1) {
         lines.push_back({ lang::Get("inventory.quantity") + ": " + std::to_string(count), kBone });
     }
@@ -685,7 +817,7 @@ void InventoryState::Render() {
     // Normal inventory mode
     DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.72f));
 
-    const float panelW = 860.0f, panelH = 540.0f;
+    const float panelW = 860.0f, panelH = 600.0f;
     const float px = (sw - panelW) / 2.0f;
     const float py = (sh - panelH) / 2.0f;
     const Rectangle panelBounds = { px, py, panelW, panelH };
@@ -698,7 +830,7 @@ void InventoryState::Render() {
     DrawTextEx(font, TextFormat("%s: %d", lang::Get("inventory.gold").c_str(), c.gold), { px + panelW - 150, py + 24 }, 20.0f, 1.0f, kGold);
     DrawLine((int)(px + 24), (int)(py + 56), (int)(px + panelW - 24), (int)(py + 56), Fade(kGoldDim, 0.55f));
 
-    Rectangle previewBounds = { px + 114, py + 84, 240, 380 };
+    Rectangle previewBounds = { px + 114, py + 84, 240, 340 };
     DrawRectangleRec(previewBounds, Color{ 18, 16, 15, 220 });
     Render3DPreview(previewBounds);
     DrawRectangleLinesEx(previewBounds, 2.0f, kGoldDim);
@@ -772,6 +904,14 @@ void InventoryState::Render() {
         float thumbY = gridY + (scrollBarH - thumbH) * ((float)m_scrollOffset / m_maxScroll);
         DrawRectangle((int)scrollBarX, (int)thumbY, 10, (int)thumbH, kGoldDim);
     }
+
+    // CA totale e peso: sempre visibili, si aggiornano equipaggiando.
+    DrawTextEx(font, TextFormat("%s %d   ·   %.1f kg", lang::Get("inventory.ac_short").c_str(),
+                                c.ArmorClass(), c.TotalWeightKg()),
+               { px + 490, py + panelH - 72 }, 18.0f, 1.0f, kGoldBright);
+    if (m_messageTimer > 0.0f && !m_message.empty())
+        DrawTextEx(font, m_message.c_str(), { px + 28, py + panelH - 72 },
+                   16.0f, 0.8f, kGoldBright);
 
     // Footer hint
     DrawTextEx(font, lang::Get("inventory.footer_hint").c_str(),

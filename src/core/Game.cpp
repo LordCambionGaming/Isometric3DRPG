@@ -1118,23 +1118,74 @@ void Game::SetupPlayerVisuals() {
     // Skip rendering Legs (shorts) when a full dress is equipped in Body so it never pokes through.
     m_player->ClearEquipmentModels();
     const core::ItemDef* bodyDef = (character.equipment.body != core::kNoItem) ? core::GetItem(character.equipment.body) : nullptr;
+    const core::ItemId bodyId = character.equipment.body;
+    const bool wearingFullArmor =
+        bodyId == core::items::PlateArmor ||
+        bodyId == core::items::PlateArmorPlus1 ||
+        bodyId == core::items::AegisOfDusk ||
+        bodyId == core::items::HalfPlate ||
+        bodyId == core::items::SplintArmor ||
+        bodyId == core::items::Chainmail ||
+        bodyId == core::items::ChainmailPlus1 ||
+        bodyId == core::items::RingMail ||
+        bodyId == core::items::ScaleMail ||
+        bodyId == core::items::Breastplate;
     const bool wearingDress = (bodyDef && bodyDef->model && std::string(bodyDef->model).find("dress") != std::string::npos);
-    const core::ItemId equipSlots[3] = { character.equipment.body, character.equipment.legs, character.equipment.feet };
-    for (int i = 0; i < 3; ++i) {
+    const core::ItemId equipSlots[4] = {
+        character.equipment.body,
+        character.equipment.legs,
+        character.equipment.feet,
+        character.equipment.head
+    };
+    const bool female = character.appearance.gender == core::Gender::Female;
+    const core::ItemId outfitSlots[3] = {
+        female ? core::items::MedievalDress : core::items::MedievalTunic,
+        female ? core::items::MedievalShorts : core::items::MedievalTrousers,
+        female ? core::items::MedievalBoots : core::items::MaleLeatherBoots };
+    for (int i = 0; i < 4; ++i) {
         if (i == 1 && wearingDress) continue;
-        if (equipSlots[i] != core::kNoItem) {
-            const core::ItemDef* def = core::GetItem(equipSlots[i]);
-            if (def && def->model && def->model[0] != '\0') {
-                Model* eqModel = m_assetManager->LoadModel(def->model);
-                if (eqModel) {
-                    if (m_lightingSystem) {
-                        for (int m = 0; m < eqModel->materialCount; ++m) {
-                            eqModel->materials[m].shader = m_lightingSystem->GetShader();
-                        }
-                    }
-                    m_player->SetEquipmentModel(i, eqModel);
-                }
+        if (equipSlots[i] == core::kNoItem) continue;
+        const core::ItemDef* def = core::GetItem(equipSlots[i]);
+        if (!def) continue;
+        const char* modelPath = (def->model && def->model[0] != '\0') ? def->model : nullptr;
+        if (!modelPath) {
+            if (i == 0 && wearingFullArmor) {
+                modelPath = female
+                    ? "models/equipment/armor/chest_female.glb"
+                    : "models/equipment/armor/chest_male.glb";
+            } else if (i == 1) {
+                modelPath = female
+                    ? "models/equipment/armor/legs_female.glb"
+                    : "models/equipment/armor/legs_male.glb";
+            } else if (i == 2) {
+                modelPath = female
+                    ? "models/equipment/armor/boots_female.glb"
+                    : "models/equipment/armor/boots_male.glb";
+            } else if (i == 3) {
+                modelPath = female
+                    ? "models/equipment/armor/helmet_female.glb"
+                    : "models/equipment/armor/helmet_male.glb";
             }
+        }
+        if (!modelPath && i < 3) {
+            const core::ItemDef* outfit = core::GetItem(outfitSlots[i]);
+            if (outfit) modelPath = outfit->model;
+        }
+        if (!modelPath || modelPath[0] == '\0') continue;
+        Model* eqModel = m_assetManager->LoadModel(modelPath);
+        if (!eqModel) continue;
+        if (m_lightingSystem) {
+            for (int m = 0; m < eqModel->materialCount; ++m) {
+                eqModel->materials[m].shader = m_lightingSystem->GetShader();
+            }
+        }
+        m_player->SetEquipmentModel(i, eqModel);
+        // Non sovrascrivere le texture PBR delle armature modulari scolpite con tinte scure/fango.
+        const bool isModularArmor = std::string(modelPath).find("models/equipment/armor/") != std::string::npos;
+        if (isModularArmor) {
+            m_player->SetEquipmentTint(i, WHITE);
+        } else if (def->tintR || def->tintG || def->tintB) {
+            m_player->SetEquipmentTint(i, Color{ def->tintR, def->tintG, def->tintB, 255 });
         }
     }
 }
@@ -2533,6 +2584,20 @@ void Game::ResetGameSession() {
 
 void Game::Update(float deltaTime) {
 
+    m_debugMenu.Update(*this);
+
+    for (auto& ent : m_debugEntities) {
+        if (ent) ent->Update(deltaTime);
+    }
+    if (m_camera && !m_debugEntities.empty()) {
+        const Ray mouseRay = GetScreenToWorldRay(GetMousePosition(), m_camera->GetCamera());
+        for (auto& ent : m_debugEntities) {
+            if (!ent) continue;
+            const RayCollision hit = GetRayCollisionBox(mouseRay, ent->GetBounds());
+            ent->SetHovered(hit.hit);
+        }
+    }
+
     m_stateChangedThisFrame = false;
 
 
@@ -3077,6 +3142,14 @@ void Game::Render() {
 
 
 
+        for (const auto& ent : m_debugEntities) {
+            if (ent) {
+                ent->Render(camera);
+                ent->RenderOutline();
+                ent->RenderOverlay(camera);
+            }
+        }
+
         m_renderer->EndMode3D();
         if (m_lightingSystem) m_lightingSystem->EndPost(); // UI dopo, nitida
 
@@ -3230,6 +3303,8 @@ void Game::Render() {
     }
 
 
+
+    m_debugMenu.Render(*this);
 
     m_renderer->EndFrame();
 
@@ -3832,4 +3907,47 @@ void Game::Render() {
 
 
 
+}
+
+void Game::SpawnDebugEntity(int kind) {
+    if (!m_player) return;
+    Vector3 pos = m_player->GetPosition();
+    const float offset = 2.0f + 0.5f * static_cast<float>(m_debugEntities.size() % 4);
+    pos.x += offset;
+
+    if (kind == 5) {
+        auto chicken = CreateChicken(pos, 0.0f);
+        if (chicken) m_debugEntities.push_back(std::move(chicken));
+        return;
+    }
+
+    MonsterKind mk = MonsterKind::Bandit;
+    const char* name = "Bandito (Test)";
+    int hp = 20;
+    int ac = 12;
+    switch (kind) {
+        case 0: mk = MonsterKind::Bandit; name = "Bandito (Test)"; hp = 20; ac = 12; break;
+        case 1: mk = MonsterKind::Skeleton; name = "Scheletro (Test)"; hp = 15; ac = 13; break;
+        case 2: mk = MonsterKind::Cultist; name = "Cultista (Test)"; hp = 18; ac = 12; break;
+        case 3: mk = MonsterKind::Guard; name = "Guardia (Test)"; hp = 28; ac = 15; break;
+        case 4: mk = MonsterKind::BlackKnight; name = "Cavaliere Nero (Test)"; hp = 50; ac = 18; break;
+        default: break;
+    }
+
+    auto mob = std::make_unique<Enemy>(name, pos, hp, ac);
+    if (m_assetManager) {
+        Shader lighting{};
+        const Shader* lightingPtr = nullptr;
+        if (m_lightingSystem) {
+            lighting = m_lightingSystem->GetShader();
+            lightingPtr = &lighting;
+        }
+        mob->SetupHumanVisual(*m_assetManager, lightingPtr, mk,
+                              0x12345u + static_cast<unsigned int>(m_debugEntities.size()));
+    }
+    m_debugEntities.push_back(std::move(mob));
+}
+
+void Game::ClearDebugEntities() {
+    m_debugEntities.clear();
 }

@@ -19,7 +19,16 @@ enum class ItemCategory { Weapon, Armor, Consumable, Misc };
 // dove si trovano quelli forti; il leggendario e' rarissimo ma possibile.
 enum class Rarity { Common, Uncommon, Rare, VeryRare, Legendary };
 
-enum class EquipSlot { None, Head, Body, Legs, Feet, RightHand, LeftHand, Quiver, AnyHand };
+enum class EquipSlot { None, Head, Body, Legs, Feet, RightHand, LeftHand, Quiver, AnyHand,
+                       Hands, Cloak, Amulet, Ring, Ring1, Ring2 };
+
+// Classe dell'armatura del corpo (D&D 5e): decide quanta Destrezza conta.
+//   Light  -> CA base + tutta la Destrezza
+//   Medium -> CA base + Destrezza fino a +2
+//   Heavy  -> CA base, niente Destrezza
+//   Shield -> scudo in mano secondaria, bonus piatto alla CA
+//   None   -> vestiti e pezzi singoli: bonus piatto (armorBonus)
+enum class ArmorKind { None, Light, Medium, Heavy, Shield };
 
 
 // Come si impugna un'arma: decide l'animazione d'attacco.
@@ -53,9 +62,15 @@ struct ItemDef {
     WeaponDef weapon{};                          // valido solo se category == Weapon
     const char* model = "";                      // asset .glb sotto assets/ ("" finche' non esiste)
     const char* icon = "";                       // immagine dell'inventario ("" finche' non esiste)
-    int maxStack = 1;                            // massima quantita' impilabile in uno slot
-    int armorBonus = 0;                          // CA aggiunta se equipaggiato (armature)
+    int maxStack = 1;                            // massima quantita' impilabile in uno slot (99 oggetti/risorse, 1 armi/armature/vestiario)
+    int armorBonus = 0;                          // bonus piatto alla CA (pezzi, scudo, +N magico)
     Rarity rarity = Rarity::Common;
+    int armorClass = 0;                          // CA base D&D, solo armature del corpo (0 = non lo e')
+    ArmorKind armorKind = ArmorKind::None;
+    int price = 0;                               // prezzo/valore in monete d'oro (0 = non in vendita)
+    float weightKg = 0.0f;                       // peso in kg (manuali D&D in libbre, convertito)
+    bool stealthDisadvantage = false;            // svantaggio a Furtivita' (D&D: CD +5 nel gioco)
+    unsigned char tintR = 0, tintG = 0, tintB = 0; // tinta del modello outfit finche' manca il modello vero (0,0,0 = nessuna)
 };
 
 // Una riga della lista oggetti di chi li possiede (Character, Mob, bauli...).
@@ -66,13 +81,21 @@ struct ItemStack {
 
 // Id degli oggetti: l'ordine DEVE coincidere con la tabella in Items.cpp.
 namespace items {
-enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Egg, ChickenMeat, Feather, LeatherArmor, Chainmail, PlateArmor, StrongholdFragment, Dawnblade, AegisOfDusk, StarfallBow, Torch, Count };
+enum : ItemId { Dagger, Shortsword, Longsword, Greatsword, Greataxe, Bow, Longbow, Arrow, Quiver, MedievalDress, MedievalShorts, MedievalBoots, MedievalTunic, MedievalTrousers, MaleLeatherBoots, Egg, ChickenMeat, Feather, LeatherArmor, Chainmail, PlateArmor, StrongholdFragment, Dawnblade, AegisOfDusk, StarfallBow, Torch,
+    // Armature del corpo D&D (append in fondo: gli id vecchi non cambiano, i save restano validi)
+    PaddedArmor, StuddedLeather, HideArmor, ScaleMail, Breastplate, HalfPlate, RingMail, SplintArmor,
+    Shield, ShieldPlus1, ShieldPlus2,
+    LeatherArmorPlus1, ChainmailPlus1, PlateArmorPlus1,
+    IronHelmet, LeatherGloves, SteelGauntlets, ChainLeggings, PlateGreaves, ReinforcedBoots,
+    WoolCloak, CloakOfProtection, AmuletOfProtection, RingOfProtection,
+    Count };
 }
 
 const std::vector<ItemDef>& AllItems();
 const ItemDef* GetItem(ItemId id);               // nullptr se l'id non esiste
 ItemId FindItemId(const char* key);              // kNoItem se la chiave non esiste
 bool IsWeapon(ItemId id);
+bool IsShield(ItemId id);                        // scudo: mano secondaria, esclude torcia/arco
 
 WeaponDef UnarmedStrike();                       // pugni: 1 di danno fisso, mischia
 WeaponDef ResolveWeapon(ItemId id);              // pugni se id non e' un'arma
